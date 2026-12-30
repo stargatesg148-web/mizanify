@@ -1,0 +1,21 @@
+MIZANIFY - MT-003A SECURITY REPORT
+Task ID: MT-003A
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+TEST DB: D:\MIZANIFY\backend\test_isolated.db
+
+CONFIG CHANGES:
+- test_security.py, test_permissions.py, test_e2e_journey.py: BASE URL now configurable via TEST_BASE_URL env var (default localhost:8000).
+
+EXECUTION:
+- test_security.py: 10/10 PASS (exit 0).
+- test_e2e_journey.py: 17/17 PASS (exit 0).
+- test_permissions.py: TIMED OUT (hung at "Org2 CaseWorker accessing Org1 services") - partial output 245 lines; not fully verified.
+
+AI TOOL TESTS: not executed (no dedicated tool tests in scripts).
+
+UNRESOLVED:
+- permissions test incomplete due to hang.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

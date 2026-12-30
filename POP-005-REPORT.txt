@@ -1,0 +1,350 @@
+================================================================================
+MIZANIFY - POP-005 REPORT: Frontend Population Integration
+================================================================================
+Target machine/project : HAMADA-DELL / D:\MIZANIFY (Windows PowerShell 5.1)
+Baseline               : POP-002/003/004 backend (PASS WITH LIMITATIONS; legacy-DB
+                         migration gate still applies before any deployment)
+Classification         : PASS WITH LIMITATIONS (see S.10 - no browser automation
+                         available; API contract verified over real HTTP instead)
+Scope                  : React/TypeScript frontend integration of the POP-003 API.
+                         No schema changes, no migrations, no deployment.
+
+--------------------------------------------------------------------------------
+1. FRONTEND AUDIT (based on actual code)
+--------------------------------------------------------------------------------
+- Stack: React 19 + TypeScript + Vite 5 (frontend/package.json), react-router-dom
+  v7, @tanstack/react-query v5, axios singleton, Tailwind CSS (index.css),
+  lucide-react icons, react-hook-form + zod on some beneficiary forms.
+  Build: `tsc -b && vite build`. Lint: oxlint (`npm run lint`).
+  NO frontend test runner exists (no vitest/jest/testing-library in devDeps).
+- Routing (src/App.tsx): role-grouped <Outlet/> ProtectedRoute blocks per role
+  array; Layout (src/components/layout/Layout.tsx) renders role-filtered nav
+  from flattened navigation groups; RTL/LTR from LanguageContext dir applied
+  on the root div in App.tsx.
+- i18n (src/contexts/LanguageContext.tsx): Locale 'ar'|'en', dir rtl/ltr,
+  Translations = Record<string,string> per locale, t(key, params?) falls back
+  to the key itself. All new POP strings were added to BOTH locales and
+  machine-verified (S.8).
+- Auth (src/contexts/AuthContext.tsx): token in localStorage, user_is object
+  {id,email,full_name,role,organization_id,...}; roles are snake_case strings
+  ('case_worker','supervisor','org_admin','platform_admin','beneficiary').
+  Hardcoded email->role redirect map in LoginPage (pre-existing; POP pages use
+  route guards + backend responses, not the email map).
+- API client (src/services/api.ts): ApiService class over axios with
+  baseURL `${VITE_API_URL}/api/v1`, Bearer interceptor, 401 -> logout+redirect.
+  Pages use react-query (useQuery/useMutation) + shared ui components
+  (Card/Input/Select/Button/Badge/LoadingSpinner) + t() keys.
+- Existing household/beneficiary screens: pages/beneficiary/Household.tsx
+  (legacy GET/PUT /households/me) and Family.tsx (legacy family CRUD).
+  No population/distribution screens existed before POP-005.
+
+--------------------------------------------------------------------------------
+2. FILES INSPECTED AND MODIFIED
+--------------------------------------------------------------------------------
+CREATED (frontend):
+  src/components/population/PopulationControls.tsx
+    Role helpers mirroring backend guards (POP_STAFF_ROLES, canAdminPop,
+    canApprovePop, canRecordOps), OrgSelect (platform_admin only - backend
+    requires explicit organization_id), LocationSelect (hierarchy-indented
+    picker from GET /locations?active_only=true), ErrorBox, WarningBox.
+  src/pages/population/PopulationOverview.tsx   (/population/overview)
+  src/pages/population/Locations.tsx            (/population/locations)
+  src/pages/population/HouseholdList.tsx        (/population/households)
+  src/pages/population/HouseholdDetail.tsx      (/population/households/:id)
+  src/pages/population/PersonList.tsx           (/population/persons)
+  src/pages/population/PersonDetail.tsx         (/population/persons/:id)
+  src/pages/population/Distributions.tsx        (/distributions)
+
+MODIFIED (frontend):
+  src/types/index.ts
+    - FamilyMember.user_id: number -> number | null (own optional account
+      link; persons without accounts are valid). organization_id?: number|null
+      and household_id?: number|null added; family_relationship made optional
+      (string | null | undefined); nullable string fields widened to | null.
+    - Household.primary_beneficiary_id: number -> number | null;
+      organization_id?: number | null. Headless households and multiple
+      households per beneficiary account are now representable; nothing
+      fabricates an account ID.
+    - New POP types: PopulationLocation, DemographicBucket/-CountRow,
+      HouseholdBreakdown, Person (=FamilyMember), MembershipHistory,
+      HouseholdMovement, SplitRequest, DistributionCampaign/-Item,
+      AidDistribution, DistributionCreateResult, PopulationByLocationRow,
+      DistributionCoverage, POP_AGE_GROUPS/POP_SEX constants.
+  src/services/api.ts
+    - HouseholdMemberInput.family_relationship optional.
+    - 30 new POP methods (S.4) + exported type re-exports.
+    - getApiErrorMessage(error): extracts FastAPI detail string / 422 array /
+      status fallback so pages show backend duplicate/conflict (409) and
+      validation messages verbatim; no fake success paths.
+  src/contexts/LanguageContext.tsx
+    - ~85 new keys in BOTH ar and en (nav, screens, forms, states). Four keys
+      that already existed (location, organization, deactivate, fullName)
+      were reused instead of duplicating (TS duplicate-key errors fixed by
+      removing the POP-block copies).
+  src/pages/beneficiary/Family.tsx
+    - Null-safe relationship display (`member.family_relationship ? t(...) :
+      t('notProvided')`) and edit-form reset (`?? ''`) for optional value.
+  src/App.tsx
+    - Staff ProtectedRoute block (case_worker/supervisor/org_admin/
+      platform_admin) with the 7 POP routes. Beneficiary routes unchanged.
+  src/components/layout/Layout.tsx
+    - 5 POP nav items (overview, locations, households, persons,
+      distributions) visible to all staff roles; beneficiary nav unchanged.
+
+MODIFIED (backend - ONE scoped integration defect, see S.6; no authz/schema):
+  backend/app/services/population_service.py
+    - _to_naive_utc() normalization + application in _covers(),
+      record_movement, set_demographic_counts, transfer_member,
+      create_campaign, record_distribution. (2 lines accidentally dropped by
+      an edit in set_demographic_counts/create_campaign were immediately
+      restored and re-verified by read-back + full suite runs.)
+  backend/tests/test_pop005_datetime_regression.py  (NEW, 2 tests)
+
+INSPECTED (no changes): backend population_routes.py, schemas, services,
+frontend LoginPage/Profile/Dashboard/Cases pages, ui components, .env keys
+(VITE_API_URL only; values not printed/used against real DBs).
+
+--------------------------------------------------------------------------------
+3. TYPE COMPATIBILITY (requirement S.2) - DONE
+--------------------------------------------------------------------------------
+- FamilyMember.user_id: number | null everywhere (legacy + POP responses).
+- family_relationship optional in FamilyMember, HouseholdMemberInput,
+  PersonCreate payloads and the beneficiary Family form (no longer required
+  by the UI schema for legacy endpoints - backend accepts null/absent).
+- Household.primary_beneficiary_id: number | null; UI renders
+  "No registered head" instead of assuming a head; create-household and
+  split forms take head_user_id as OPTIONAL numeric input (blank = none).
+  No synthetic users/accounts are ever created by the frontend.
+- Person linked_user_id is an optional numeric field (blank = no account);
+  person list/detail show "No login account" for user_id === null.
+
+--------------------------------------------------------------------------------
+4. SCREENS IMPLEMENTED AND ENDPOINTS INTEGRATED (requirements S.3/S.4)
+--------------------------------------------------------------------------------
+Population overview (/population/overview)
+  GET /reports/population/by-location, GET /reports/population/historical
+  KPI cards (households, named total, aggregate total, grand total) + per-
+  location table + historical as-of picker. Totals are summed from backend
+  rows only; named + aggregate are displayed as separate backend fields.
+Locations (/population/locations)
+  GET/POST /locations, PUT /locations/{id}, POST /locations/{id}/deactivate
+  Hierarchical list (depth-indented by parent chain, arbitrary depth),
+  create/edit form (type/name/code/parent/description), active-only filter.
+  Create/edit/deactivate buttons rendered only for org_admin/platform_admin.
+Households (/population/households, /population/households/:id)
+  GET /households (POP list), POST /households (POP create with optional
+  head, optional initial location, demographic buckets, initial members),
+  GET /households/{id} (legacy handler - documented router precedence),
+  GET /households/{id}/breakdown, GET/PUT /households/{id}/demographic-counts,
+  GET/POST /households/{id}/movements,
+  POST /households/{id}/split-requests, GET /split-requests/{id},
+  POST /split-requests/{id}/approve|reject.
+  Detail screen: breakdown card (named_head/named_members/named_total/
+  aggregate_total/total + per-age-group named vs aggregate table - backend
+  values verbatim, never recomputed client-side), named members table with
+  per-person linked-account state, aggregate-counts editor (org_admin),
+  movement history + record form (operational staff), split request form
+  (member checkboxes + aggregate allocations + optional proposed head/
+  destination) and split review card (approve/reject for supervisor+).
+Persons (/population/persons, /population/persons/:id)
+  GET /persons (search + household filter), POST /persons (register with
+  optional household/linked account), GET /persons/{id},
+  PUT /persons/{id}, POST /persons/{id}/deactivate,
+  GET /persons/{id}/memberships, POST /memberships,
+  POST /memberships/transfer, POST /memberships/close.
+  Detail screen: profile fields incl. linked-account state, full membership
+  history (linking to households), edit form, deactivate, add-membership,
+  transfer and close-membership actions (role-gated per S.5).
+Aid distributions (/distributions)
+  GET/POST /distribution-campaigns, POST /distribution-campaigns/{id}/
+  activate|close, GET/POST /distribution-campaigns/{id}/items,
+  POST /distributions, GET /distributions, POST /distributions/{id}/void,
+  GET /reports/distributions/coverage.
+  One screen: campaign create (org_admin) + campaign table with
+  activate/close, items list + add-item, record-distribution form
+  (campaign/item/household/location/quantity/distributed_at/optional
+  recipient person/optional receipt/notes + visible idempotency key),
+  distribution history with status filter, coverage card
+  (denominator/received/not-received + household ID lists).
+  Duplicate-operation handling: the generated operation key is kept for
+  retries of the SAME submission and rotated after success; a replayed
+  response shows "Already recorded previously - no duplicate was created"
+  with the existing distribution ID. Duplicate receipt (409) and any other
+  conflict/validation error is shown verbatim via getApiErrorMessage.
+  Legitimate repeat rounds are allowed by the backend; returned
+  possible-duplicate warnings are rendered in an amber WarningBox (never
+  block, never hidden). No frontend-only permissions were invented.
+
+--------------------------------------------------------------------------------
+5. ROLE-BASED BEHAVIOR (requirement S.5) - mirrors backend PopulationService
+--------------------------------------------------------------------------------
+  Backend guard                                   UI behavior
+  ----------------------------------------------  ---------------------------
+  STAFF_ROLES reads (locations/households/        All 7 POP routes guarded to
+  persons/reports/campaigns/distributions)        case_worker/supervisor/
+                                                  org_admin/platform_admin;
+                                                  BENEFICIARY cannot open
+                                                  them (redirect) and nav
+                                                  items are hidden.
+  ORG_ADMIN/PLATFORM_ADMIN writes (create         Buttons/forms rendered only
+  household/person/location/membership/           for those roles; backend
+  counts/campaign/item)                           re-enforces (403 verified).
+  CASE_WORKER/SUPERVISOR/ORG_ADMIN/PLATFORM       Movement + split-request +
+  record_movement, request_split,                 distribution-record forms
+  record_distribution                             shown to those roles.
+  SUPERVISOR/ORG_ADMIN/PLATFORM approve_split,    Review/void actions shown
+  reject_split, void_distribution,                only to those roles.
+  transfer_member
+  PLATFORM_ADMIN must pass organization_id        OrgSelect (platform only)
+                                                  feeds organization_id on
+                                                  list/create calls; other
+                                                  staff never send it.
+  BENEFICIARY scoped person/household access      Existing beneficiary
+  (backend _scoped_person/_scoped_household)      Household/Family screens
+                                                  unchanged; POP staff APIs
+                                                  return 403 (verified).
+Hiding is UX only - every action was verified to be enforced by the backend
+(HTTP-probe 403 checks, S.8).
+
+--------------------------------------------------------------------------------
+6. INTEGRATION DEFECTS FOUND AND FIXED
+--------------------------------------------------------------------------------
+D1 (frontend) Location type casing: the UI initially sent capitalized
+   location_type values ('Country','Area'); backend LOCATION_TYPES are
+   lowercase ('country','area',...). Found by the HTTP probe (400 on create).
+   Fixed: option VALUES are lowercase, labels remain capitalized.
+D2 (backend, separately documented per S.8) Timezone-aware datetimes:
+   JS Date.toISOString() emits 'Z'; FastAPI parses aware datetimes, SQLite
+   stores naive, and population_service comparisons raised
+   "TypeError: can't compare offset-naive and offset-aware datetimes" ->
+   HTTP 500 on POST movements/distributions (exactly what the new UI sends).
+   Fix: _to_naive_utc() normalization (code only; NO schema change, NO
+   authorization change). Regression tests tests/
+   test_pop005_datetime_regression.py failed pre-fix (500) and pass post-fix;
+   full population suites re-run green (S.8).
+No other backend changes were made or were needed.
+
+--------------------------------------------------------------------------------
+7. USER EXPERIENCE (requirement S.6)
+--------------------------------------------------------------------------------
+- Arabic RTL / English LTR via existing LanguageContext (dir on root,
+  logical CSS paddings used for hierarchy indentation).
+- Reuses existing design system (Card/Input/Select/Button/Badge/spinners),
+  react-query patterns, table styles; responsive grids (grid-cols-1 sm:/lg:).
+- Every screen has loading (LoadingSpinner), empty (popEmpty), error
+  (ErrorBox with backend message incl. 409 duplicate text) and success
+  notice states. No mock data, no placeholder records, no fake success:
+  lists/forms render only API responses; mutations surface backend errors.
+- Existing navigation and unrelated screens untouched (beneficiary flow,
+  cases, assessments, agent, admin pages unchanged except Family.tsx
+  null-safety).
+
+--------------------------------------------------------------------------------
+8. TESTS EXECUTED - EXACT COMMANDS AND RESULTS (requirement S.7)
+--------------------------------------------------------------------------------
+Frontend (workdir D:\MIZANIFY\frontend):
+  Baseline before changes:
+    npm run lint   -> exit 0 (warnings only, pre-existing classes)
+    npm run build  -> exit 0 (tsc + vite, 2395 modules)
+  After implementation (incl. D1 fix):
+    npm run build  -> exit 0 (tsc -b && vite build, 2404 modules;
+                      only pre-existing chunk-size + zod comment warnings)
+    npm run lint   -> exit 0 (warnings only: pre-existing classes plus
+                      set-state-in-effect / only-export-components in the
+                      new files, consistent with existing codebase patterns)
+  i18n coverage (temp script pop005_keycheck.py):
+    python pop005_keycheck.py -> "keys used: 101, missing-or-single-locale: []"
+  Component/unit tests: NOT RUN - the project has no frontend test
+  infrastructure (no vitest/jest/testing-library/playwright in package.json);
+  none was added (out of scope to bootstrap a runner in POP-005).
+
+Backend regression for D2 fix (workdir D:\MIZANIFY\backend):
+  python -m pytest tests/test_pop005_datetime_regression.py -q --disable-warnings
+    PRE-FIX: 2 failed (HTTP 500 naive-vs-aware) in 23.67s
+    POST-FIX: 2 passed in 14.79s
+  python -m pytest tests/test_population_api.py tests/test_pop004_regression.py -q --disable-warnings
+    -> 15 passed in 159.76s (EXIT=0)
+  python -m pytest tests/test_population.py -q --disable-warnings
+    -> 18 passed in 203.77s (EXIT=0)
+
+Isolated HTTP integration verification (real backend over HTTP, synthetic
+data only; scripts in %TEMP%\kilo\pop005_seed.py / pop005_probe.py):
+  Seed: DATABASE_URL=sqlite:///%TEMP%/kilo/pop005_it/pop005_it.db (fresh file,
+  create_all on the SYNTHETIC db only), AI_ENABLED=false, BCRYPT_ROUNDS=4;
+  users admin/cw/sup/ben in one synthetic org.
+  Server: python -m uvicorn app.main:app --port 8011 (env above, temp DB).
+  Probe mirrors the exact axios paths/payloads of the new UI.
+  Result: 33 passed, 0 failed, covering:
+    logins (4 roles); location hierarchy create/list; case_worker create
+    location 403; headless household create (member user_id=null);
+    breakdown named_head=0/named=1/aggregate=2/total=3 (no double count);
+    households list shows headless; register person w/o account+household;
+    add membership + membership history; case_worker register-person 403;
+    beneficiary persons 403; movement record (aware timestamp) + history;
+    split request -> supervisor approve -> child household; campaign
+    create/item/activate; distribution record; idempotent replay (same
+    key -> replayed=true, same ID); duplicate receipt new key -> 409
+    "receipt_reference already used in organization"; legitimate repeat
+    round 201 WITH possible-duplicate warning text; coverage
+    (denominator=1, received=1); case_worker void 403; supervisor void 200;
+    distribution history; population-by-location; historical report.
+  Server stopped after the probe. The temp DB/scripts are retained under
+  %TEMP%\kilo (synthetic only) and were never pointed at production/shared.
+
+--------------------------------------------------------------------------------
+9. REMAINING GAPS AND LIMITATIONS
+--------------------------------------------------------------------------------
+  G1 No browser-level/E2E UI automation: no frontend test runner or browser
+     harness exists in this environment, so screens were verified by
+     type-check + production build + lint + real-HTTP contract probe (exact
+     UI paths/payloads), not by clicking through rendered pages. Visual/
+     responsive rendering should be smoke-tested once a test environment with
+     a browser is available.
+  G2 GET /households/{id} resolves to the LEGACY handler (POP-003 documented
+     router precedence): the POP household detail screen therefore loads the
+     base household/members from the legacy endpoint and breakdown/counts/
+     movements/splits from POP endpoints. Staff same-org access works;
+     platform-admin base-household reads may still 403 on the legacy path
+     (error is surfaced, POP data endpoints remain usable).
+  G3 No "list split requests" backend endpoint exists: the review card works
+     by split-request ID (prefilled after creating a request). A queue view
+     needs a future backend list endpoint (not added in POP-005).
+  G4 Coverage denominator semantics (backend): households residing in the
+     campaign location subtree at CURRENT time; distributions recorded with
+     future effective dates therefore show received>denominator until their
+     residence period starts. UI displays backend values verbatim.
+  G5 Effective-dated forms (movement/split/distribution) depend on the user
+     entering dates consistent with backend ordering rules (e.g. after
+     household creation); backend 400 messages are surfaced verbatim.
+  G6 Bundle chunk-size warning is pre-existing (grows with new pages;
+     code-splitting is a future optimization, PWA shell unchanged).
+  G7 Carried POP-004 limitations unaffected by POP-005: pre-POP legacy DBs
+     still require the future Alembic migration before deployment (B1);
+     legacy beneficiary ownership remains head-based for headless households
+     (beneficiary pages unchanged); frontend LoginPage hardcoded email->role
+     redirect map is pre-existing tech debt.
+
+--------------------------------------------------------------------------------
+10. CONFIRMATIONS AND EVIDENCE
+--------------------------------------------------------------------------------
+  Protected DBs (Get-FileHash only; never opened by SQLite in POP-005):
+    BEFORE == AFTER
+    backend/mizanify.db    len 520192  SHA256 28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+    backend/manual_test.db len 655360  SHA256 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+  Alembic migration files: 8 before, 8 after (unchanged; none created/run).
+  No schema changes (the D2 backend fix is datetime normalization in service
+  code only). No deployment. No production/shared DB access or modification
+  (integration used a fresh temp SQLite DB on port 8011, server stopped).
+  No destructive operations; existing navigation/screens preserved.
+  STOP after POP-005. Do not start migration or deployment.
+
+CLASSIFICATION: PASS WITH LIMITATIONS
+Justification: All requested frontend integration is implemented and verified
+to the extent the existing infrastructure permits - types fixed, 7 real
+API-connected screens + distributions UI, role behavior mirrors backend
+enforcement, i18n complete in both locales, tsc/build/lint green, backend
+regressions green, and a 33/33 real-HTTP contract probe (including a real
+defect found and fixed in D2). Limitations G1-G7 (no browser automation,
+ID-based split review, legacy-route precedence, carried migration gate)
+prevent an unqualified PASS.
+================================================================================

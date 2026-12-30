@@ -1,0 +1,337 @@
+================================================================================
+MIZANIFY -- POP-003: INDEPENDENT PERSON RECORDS & API INTEGRATION
+Target: HAMADA-DELL  |  Project: D:\MIZANIFY  |  Shell: Windows PowerShell 5.1
+Date: 2026-12-12  |  Scope: FamilyMember evolution + authenticated POP API
+(backend only; no frontend, no migrations, no deployment)
+================================================================================
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS
+  Every person can now be registered with or without a User login account,
+  all required POP endpoints delegate to PopulationService, and tenant/
+  role/duplicate/split/distribution API tests pass on an isolated DB.
+  Limitations: full backend suite not run (3 suites executed, Section 6);
+  one intentional legacy semantic break (Section 5); future migration items
+  in Section 8. STOP after POP-003: no migrations or deployment performed.
+
+--------------------------------------------------------------------------------
+SECTION 1 -- FILES INSPECTED AND MODIFIED
+--------------------------------------------------------------------------------
+Inspected before changing:
+  backend/app/models/__init__.py (FamilyMember L110-133, Household, User)
+  backend/app/schemas/__init__.py (FamilyMemberBase/Create/Update/Response
+    L134-178, HouseholdResponse)
+  backend/app/api/v1/routes.py L285-479 (legacy /beneficiary/family*,
+    /households/me, /households/{id}, members CRUD; ownership filters at
+    old L290 current_user.family_members, L298 user_id=creator,
+    L309/325 user_id==creator, L383-396 orphan linking, L442 user_id=head)
+  backend/app/services/population_service.py (POP-002, 1095 lines)
+  backend/app/main.py (router include order), core/dependencies.py,
+    tests/conftest.py, tests/test_households.py, tests/test_population.py
+  Grep: all FamilyMember( constructions (models + population_service x2;
+    routes inline x2 found by reading L285-479), all user_id assumptions.
+
+Modified:
+  backend/app/models/__init__.py
+    FamilyMember: user_id NOT NULL -> NULLABLE (optional OWN-account link);
+    + organization_id FK NOT NULL indexed; family_relationship NOT NULL ->
+    NULLABLE; + UniqueConstraint(organization_id, national_id); + org
+    relationship/index. (Fresh synthetic DBs only -- see Section 8.)
+  backend/app/schemas/__init__.py
+    FamilyMemberBase.family_relationship -> Optional (legacy payloads still
+    valid); FamilyMemberResponse.user_id -> Optional + organization_id;
+    + ~25 POP-003 schemas appended (Location/Person/Membership/Movement/
+    Demographic/Split/Campaign/Item/Distribution/Report request+response).
+  backend/app/services/population_service.py
+    + person identity helpers (_norm_name/_norm_gender/_validate_linked_user/
+    _check_duplicate_person/_scoped_person); register/get/list/update/
+    deactivate persons; add/close membership + person_membership_history;
+    update_location (generic, cycle-checked); get/list campaigns+items,
+    get/list distributions, get_demographic_counts. create_household
+    initial_members + register_member now store user_id = linked account
+    ONLY (never head/actor fallback), organization_id always set, optional
+    relationship, duplicate-checked.
+  backend/app/api/v1/population_routes.py  (NEW thin router, Section 3)
+  backend/app/api/v1/routes.py (legacy compatibility, Section 5)
+  backend/app/main.py (+ include population_router AFTER legacy router)
+  backend/tests/test_population_api.py     (NEW, 10 API tests)
+  backend/tests/test_households.py         (1 assertion updated, Section 5)
+Not modified: frontend/*, alembic/* (still exactly 8 files), .env, any .db.
+
+--------------------------------------------------------------------------------
+SECTION 2 -- PERSON REGISTRY DESIGN (evolved FamilyMember, no parallel table)
+--------------------------------------------------------------------------------
+Identity vs account vs membership are now three separate facts:
+  * PERSON = FamilyMember row: full_name(_en), date_of_birth NULLABLE
+    (= unknown age; never required), gender NULLABLE or male/female/other/
+    unknown (service-normalized, invalid rejected), national_id NULLABLE,
+    disability/medical/dependency/support fields (preserved), member_status
+    active/inactive (deactivation is soft; rows are never deleted).
+  * LOGIN LINK = FamilyMember.user_id, NULLABLE FK to users.id, meaning the
+    person's OWN beneficiary account when one exists. NULL = no account.
+    A person registered by staff/beneficiaries for relatives has user_id
+    NULL. Registering with linked_user_id validates: user exists, same
+    organization, role BENEFICIARY, and not already linked to another
+    person in the org. The account stays a separate User row; membership
+    history (not the link) decides household residence.
+  * ORGANIZATION = FamilyMember.organization_id NOT NULL (new). Every
+    person belongs to exactly one org regardless of household attachment,
+    enabling org-scoped duplicate checks and queries for unattached persons.
+  * MEMBERSHIP = HouseholdMembershipHistory rows (POP-002, unchanged):
+    household_id cache on the person = household of the OPEN row (or NULL).
+    Moves/transfers/splits close+open rows; history is never overwritten.
+    family_relationship is NULLABLE (a registered person may not yet have a
+    household/relationship; relationship is set on membership when known).
+
+Duplicate prevention within an organization (_check_duplicate_person;
+names alone NEVER suffice):
+  HARD BLOCK (ValueError -> HTTP 409):
+   - same linked_user_id already linked to another person in org;
+   - same national_id (stripped) in org [also DB UniqueConstraint];
+   - normalized full_name + exact date_of_birth (+ compatible gender:
+     equal, or either side unknown) in org.
+  HARD BLOCK (household context only): unknown DOB + same normalized name
+   + compatible gender among active members of that household.
+  ALLOWED: same name with different DOB (e.g. father/son), same name in
+   another organization, unknown-DOB/unattached same-name registrations.
+  Applied by: register_person, register_member, create_household initial
+  members, update_person (excluding self). Legacy beneficiary routes apply
+  the DB national_id unique (409) but not the name+DOB service check
+  (documented limitation L-3).
+
+Updated/removed assumptions (Section 4 of brief):
+  - "FamilyMember.user_id mandatory": model/schema nullable; service paths
+    never fabricate a user_id; legacy routes updated (Section 5).
+  - "Every household has a head": already relaxed in POP-002; API create
+    accepts head_user_id omitted (tested); legacy GET /households/me still
+    auto-creates a headed household for the calling beneficiary (unchanged).
+  - "User.household one-to-one": already User.households 1:N since POP-002;
+    no code referenced the old singular attribute (grep-verified POP-002).
+  - "Members created through legacy routes": legacy paths preserved but
+    reworked to new semantics + membership history (Section 5); new persons
+    should be created via POST /persons or POST /households.
+
+--------------------------------------------------------------------------------
+SECTION 3 -- API ENDPOINTS IMPLEMENTED (app/api/v1/population_routes.py)
+--------------------------------------------------------------------------------
+Thin handlers: schema validation -> get_current_active_user -> service call
+-> error mapping (PermissionError 403; "not found" 404; duplicate/already
+409; else 400). No business logic in handlers. Router included in main.py
+AFTER legacy router at prefix /api/v1, so legacy GET /households/{id} and
+/households/{id}/members* still match first (see Section 5).
+  Locations: POST /locations (201), GET /locations?organization_id&parent_id
+    &location_type&active_only, GET /locations/{id}, PUT /locations/{id},
+    POST /locations/{id}/deactivate.
+  Households: POST /households (201; head optional, initial members/
+    demographic buckets/location atomic), GET /households?organization_id
+    &status, GET /households/{id}/breakdown?as_of= (named head/members,
+    aggregate, total, age groups, location), GET+PUT
+    /households/{id}/demographic-counts. (Retrieve-by-id remains the legacy
+    GET /households/{id} -- same scoping rules, response now also carries
+    user_id-nullable members; breakdown is the POP-003 retrieve extension.)
+  Persons: POST /persons (201; optional household_id+effective_at opens
+    membership), GET /persons?organization_id&household_id&search,
+    GET /persons/{id}, PUT /persons/{id} (explicit null clears DOB =
+    unknown age), POST /persons/{id}/deactivate (closes memberships),
+    GET /persons/{id}/memberships (full history).
+  Membership: POST /memberships (open; 409 if already open elsewhere),
+    POST /memberships/transfer (supervisor/org_admin), POST
+    /memberships/close.
+  Movements: POST /households/{id}/movements (201; case_worker+),
+    GET /households/{id}/movements (history; beneficiary reads own only).
+  Splits: POST /households/{id}/split-requests (201 pending),
+    GET /split-requests/{id}, POST /split-requests/{id}/approve (returns
+    child household), POST /split-requests/{id}/reject {rejection_reason}.
+  Campaigns/items: POST /distribution-campaigns (201), GET list/get,
+    POST /{id}/activate, POST /{id}/close, POST /{id}/items (201),
+    GET /{id}/items.
+  Distributions: POST /distributions (201 + {distribution, replayed,
+    warnings}; idempotent replay returns the same row), GET
+    /distributions?organization_id&campaign_id&household_id&status,
+    GET /distributions/{id} (beneficiary: own household only), POST
+    /distributions/{id}/void {void_reason} (supervisor/org_admin/platform).
+  Reports: GET /reports/population/by-location?organization_id&location_id
+    &as_of, GET /reports/population/historical?as_of (required)&...,
+    GET /reports/distributions/coverage?campaign_id (required).
+
+--------------------------------------------------------------------------------
+SECTION 4 -- AUTHORIZATION MATRIX (as implemented + tested)
+--------------------------------------------------------------------------------
+Org derivation: ordinary users are forced to actor.organization_id (foreign
+explicit organization_id -> 403). PLATFORM_ADMIN must pass organization_id
+explicitly on org-scoped creates/lists/updates (missing -> 400) and is
+otherwise scoped to the target row's organization -- no implicit grants.
+  Capability                    Beneficiary      CaseWorker  Supervisor  OrgAdmin  Platform*
+  Locations create/update/      deny (403)       deny        deny        allow     allow+org
+    deactivate; list/get        own hh's loc     allow       allow       allow     allow+org
+                               n/a (deny list)  (same org)  (same org)  (same org)
+  Households create/list/       deny create;     deny create deny        allow     allow+org
+    breakdown read              breakdown own    allow read  allow       allow     allow
+  Demographic counts write      deny             deny        deny        allow     allow
+  Persons register/update/      deny             deny        deny        allow     allow+org
+    deactivate; list            list deny        allow       allow       allow     allow+org
+  Person get                    own linked or    same org    same org    same org  any scoped
+                                own-hh member
+  Membership add/close          deny             deny        deny        allow     allow
+  Membership transfer           deny             deny        allow       allow     allow
+  Movement record               deny (403)       ALLOW       allow       allow     allow
+  Movement history read         own hh only      same org    same org    same org  any
+  Split request                 deny             allow       allow       allow     allow
+  Split approve/reject          deny             deny (403)  ALLOW(!=req) ALLOW(!=req) ALLOW
+  Campaign/item manage          deny             deny (403)  deny        allow     allow
+  Distribution record           deny (403)       ALLOW       allow       allow     allow
+  Distribution void             deny             deny (403)  ALLOW       allow     allow
+  Reports                       deny             same org    same org    same org  explicit org
+  Legacy beneficiary family*    own hh/linked    deny        deny        deny      deny
+    PUT/DELETE/POST (preserved)  persons only
+  *PLATFORM_ADMIN rows additionally require explicit organization selection
+  where the operation is org-scoped rather than row-scoped (tested).
+All cross-org reads/writes => 403 (or empty org-scoped lists); beneficiaries
+never see other households' breakdowns, movements, persons, or distributions.
+
+--------------------------------------------------------------------------------
+SECTION 5 -- COMPATIBILITY (legacy endpoints)
+--------------------------------------------------------------------------------
+PRESERVED (routes updated, behavior compatible):
+  GET /beneficiary/family, POST /beneficiary/family, PUT/DELETE
+  /beneficiary/family/{id}: previously ownership meant user_id==creator.
+  Now ownership = linked to own account OR member of a household the caller
+  heads (helper _find_own_family_member). POST auto-attaches to (creating
+  if needed) the caller's headed household, sets organization_id, opens a
+  membership-history row, and 409s on duplicate national_id. DELETE soft-
+  deactivates + closes open membership (record preserved, same message).
+  GET/PUT /households/{id}, GET /households/{id}/members, PUT member:
+  unchanged semantics; member responses now carry organization_id and
+  user_id=null where unlinked.
+  POST /households/{id}/members: SAME path/auth/payload; now stores
+  user_id=NULL (person is independent -- see break below), organization_id
+  from household, opens membership history, 409 on duplicate national_id.
+  DELETE /households/{id}/members/{id}: unchanged message; also closes
+  open membership row.
+  GET /households/me: unchanged auto-create; orphan linking now covers the
+  caller's own linked person record and writes membership history.
+INTENTIONAL BREAK (documented, test updated):
+  Legacy member responses previously reported user_id = head/creator User
+  id for EVERY relative. That conflated the relative's identity with the
+  registrar's login and is exactly what POP-003 removes. Responses now
+  report user_id = the person's OWN linked account or null.
+  tests/test_households.py::test_add_family_member assertion changed from
+  user_id == ben1 to user_id is None + organization_id == org1 (the ONLY
+  existing-test edit in this task). Frontend FamilyMember.user_id is typed
+  required in TS (frontend/src/types) -- frontend was out of scope; it must
+  be made optional in the frontend follow-up or unlinked members render
+  unexpectedly. Legacy endpoints bypass the service name+DOB duplicate
+  check (DB national_id unique still applies) -- limitation L-3.
+  GET/PUT /households/{id} keep legacy precedence over the new router
+  (main.py include order); the new POST /households, GET /households,
+  breakdown and all other POP paths do not collide with legacy paths.
+
+--------------------------------------------------------------------------------
+SECTION 6 -- TESTS: COMMANDS AND EXACT RESULTS
+--------------------------------------------------------------------------------
+Isolated DB: backend/tests/conftest.py sets DATABASE_URL to a fresh
+tempfile.mkstemp SQLite DB before app import (deleted at exit). Production
+mizanify.db and shared manual_test.db were never opened with SQLite.
+Environment: Python 3.14.8 / pytest 8.3.3 / SQLAlchemy 2.0.36.
+Workdir for all commands: D:\MIZANIFY\backend
+
+ 1) python -m pytest tests/test_population_api.py -v
+    FIRST FULL RUN: 9 passed, 1 failed in 111.85s.
+    Failure: test_household_without_head_and_multiple_named_persons --
+    assertion age_groups.unknown.named == 1 got 2 (seed head ben1 has no
+    DOB in the fixture, so unknown = head + Kid Two). Test-assertion bug,
+    service correct. Fixed assertion to == 2 with explanatory comment.
+    RE-RUN of that single test: 1 passed in 4.87s.
+    => Suite total: 10/10 distinct tests passed.
+    Passed tests: test_register_person_without_login_account,
+    test_register_person_linked_to_existing_account,
+    test_household_without_head_and_multiple_named_persons (after fix),
+    test_membership_add_transfer_and_history,
+    test_person_update_unknown_and_deactivate_closes_membership,
+    test_movement_history_api, test_split_request_approve_reject_api,
+    test_distribution_record_replay_duplicate_and_void_api,
+    test_cross_tenant_and_platform_scope_api,
+    test_role_based_access_denial_api.
+    Coverage: no-account person + duplicate national/name+DOB 409s; linked
+    account + double-link 409 + cross-org link 403 + own-record privacy;
+    headless household; multiple named persons user_id null; membership
+    add/transfer/history with point-in-time breakdowns; unknown DOB/gender
+    update; deactivate closes membership; movement history + overlap 400 +
+    beneficiary write 403 + cross-household read 403; split request/
+    approve (case_worker 403, supervisor 200) + child breakdown; distribution
+    snapshot/replay/duplicate-receipt 409/legit-round warning/void authz
+    (cw 403, sup 200)/coverage; cross-tenant 403s; platform explicit-org
+    400-without/200-with; unauthenticated 401; role denials; reports.
+ 2) python -m pytest tests/test_population.py -q      [POP-002 service regression]
+    RESULT: 18 passed in 118.68s.
+ 3) python -m pytest tests/test_households.py -q      [existing household regression]
+    RESULT: 13 passed in 79.99s (with the one documented POP-003 assertion
+    update in test_add_family_member; all other assertions unchanged).
+Warnings in all runs are pre-existing deprecations (pydantic v1 style,
+utcnow, anyio/starlette, FastAPI on_event) plus the trapped passlib/bcrypt
+version warning in standalone imports. No test was claimed without execution.
+FULL-SUITE LIMITATION: remaining backend/tests files (cases, assessments,
+services, agent, e2e, emergency) and root harnesses were NOT run in POP-003.
+
+--------------------------------------------------------------------------------
+SECTION 7 -- CONFIRMATIONS: DBs UNTOUCHED, NO MIGRATION, NO DEPLOYMENT
+--------------------------------------------------------------------------------
+SHA256 + length + LastWriteTimeUtc BEFORE and AFTER (read-only hashing):
+  backend/mizanify.db (production):
+    BEFORE Length=520192 SHA256=28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+    AFTER  Length=520192 LastWrite=2026-12-08T15:28:53.9536546Z
+           SHA256=28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30 => UNCHANGED
+  backend/manual_test.db (shared):
+    SHA256=5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+    Length=655360, LastWrite 2026-12-08T15:24:19Z, identical before/after => UNCHANGED
+  alembic/versions: still exactly the original 8 files. NO migration was
+  created or executed, NO deployment occurred, production/shared contents
+  were never inspected via SQLite, no existing data was deleted/overwritten.
+  Note: backend/population_test.db from the POP-002 standalone check still
+  exists with the POP-002 schema (user_id NOT NULL) -- it is a stale
+  synthetic artifact, was NOT used or modified in POP-003, and must not be
+  used with current code (fresh create_all there would not alter it).
+
+--------------------------------------------------------------------------------
+SECTION 8 -- REQUIRED FUTURE MIGRATION (STOP -- approval required)
+--------------------------------------------------------------------------------
+Model changes in POP-002/POP-003 take effect only on fresh DBs until this
+migration is approved/applied via Alembic against a backed-up copy:
+  M1 households.primary_beneficiary_id: DROP unique, SET NULLABLE (POP-002).
+  M2 CREATE 9 POP tables exactly as modelled (POP-002 Section 3).
+  M3 family_members.user_id: SET NULLABLE (POP-003).
+  M4 family_members ADD organization_id FK NULLABLE -> backfill from
+     household organization, else household-head user organization, else
+     linked-user organization (flag rows that match none for manual review)
+     -> then SET NOT NULL + index.
+  M5 family_members.family_relationship: SET NULLABLE.
+  M6 family_members ADD UNIQUE(organization_id, national_id) -- PRE-CHECK
+     for existing duplicate (org, national_id) pairs on the copy; resolve
+     before adding the constraint (SQLite/Postgres allow many NULLs).
+  M7 (deferred POP-002 D6) audit_events ADD organization_id FK NULLABLE.
+  Backfills (best-effort, flagged): membership-history open rows from
+  current household links; location periods cannot be reconstructed from
+  free-text city/district -- start at go-live date. Deploy caution remains:
+  do not deploy POP-002/003 code to a shared environment before this
+  migration decision (boot-time create_all would add the 9 new tables but
+  not alter households/family_members columns, leaving constraint drift).
+LIMITATIONS:
+  L-1 Full suite not run (Section 6) -- hence PASS WITH LIMITATIONS.
+  L-2 Frontend not updated: TS FamilyMember.user_id / Household types still
+     assume required links; beneficiary Family/Household pages need a
+     follow-up to render unlinked persons + breakdowns.
+  L-3 Legacy beneficiary member creation bypasses service name+DOB
+     duplicate check (DB national_id unique + 409 still apply).
+  L-4 Legacy-written members (pre-POP-003 rows and legacy-route rows before
+     membership rows existed) have no membership history; breakdown falls
+     back to head + active members for households with zero history rows
+     (documented in service). Historical accuracy improves only from
+     POP-003 writes onward (plus M-backfill best effort).
+  L-5 GET /households/{id} remains the legacy handler by include order;
+     POP clients should use it for profile+members and /breakdown for
+     counts. Consolidating handlers is a future cleanup, not done here to
+     preserve compatibility.
+
+================================================================================
+END OF POP-003 -- STOP. No migrations created/executed; no deployment.
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS
+================================================================================

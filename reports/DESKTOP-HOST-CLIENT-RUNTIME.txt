@@ -1,0 +1,26 @@
+================================================================================
+MIZANIFY DESKTOP 1.3 - HOST/CLIENT RUNTIME DIAGNOSIS
+================================================================================
+Root causes:
+1. Host process lifetime is tied to its window: closing the window stops the
+   backend, so later PowerShell snapshots show no MIZANIFY-Host process or
+   listener. While open, it listens on 127.0.0.1:8443 in-process (verified).
+2. Client previously configured for 8000 (fixed to 8443 in 1.2/1.3).
+3. LoginPage rendered error objects as "[object Promise]"/"[object Object]";
+   fixed to display string detail or localized invalid-credentials message.
+
+Fixes in 1.3:
+- Host/client default port 8443.
+- client_config.json -> https://127.0.0.1:8443.
+- LoginPage error handling hardened.
+- Console hidden via ShowWindow in --console build (window visible).
+
+Verification:
+- Host 1.3: process alive, MainWindowHandle nonzero, title MIZANIFY,
+  HTTPS https://127.0.0.1:8443/ -> 200, all 4 demo logins -> 200.
+- Client 1.3: window handle nonzero, connected without crash.
+- Protected DB hashes unchanged:
+  mizanify.db    28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+  manual_test.db 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+Release: D:\MIZANIFY\releases\MIZANIFY_Desktop_LAN_1.3
+================================================================================

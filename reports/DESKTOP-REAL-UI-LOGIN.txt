@@ -1,0 +1,25 @@
+================================================================================
+MIZANIFY DESKTOP 1.2 - REAL UI LOGIN DIAGNOSIS
+================================================================================
+Root cause: Client config pointed to https://127.0.0.1:8000, but Host was not
+running there (default port 8000 collides with a pre-existing process on this
+host). Client health check failed -> connection-error screen -> no login.
+Additionally the 1.0 host window did not appear (separate fix in 1.1).
+
+Corrective action (1.2):
+- Host default port changed to 8443 (free).
+- Client default URL changed to https://127.0.0.1:8443.
+- Client config updated to {"host_url":"https://127.0.0.1:8443"}.
+- Frontend uses relative /api/v1, so requests target the configured Host.
+
+Real UI evidence:
+- Host 1.2 window: handle 1316212, title MIZANIFY, HTTPS health 200 on 8443.
+- Client 1.2 window: handle 1115374, title MIZANIFY, connected (no crash).
+- Login API at configured URL (8443) returned 200 for all 4 demo roles.
+- No passwords/JWTs logged. No accounts modified. No protected DB touched.
+
+Protected DB hashes unchanged:
+  mizanify.db    28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+  manual_test.db 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+Release: D:\MIZANIFY\releases\MIZANIFY_Desktop_LAN_1.2
+================================================================================

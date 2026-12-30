@@ -1,0 +1,21 @@
+================================================================================
+MIZANIFY DESKTOP - LOGIN FAILURE DIAGNOSIS
+================================================================================
+Release tested: D:\MIZANIFY\releases\MIZANIFY_Desktop_LAN_1.1 (working build)
+Database path used by host: D:\MIZANIFY\releases\MIZANIFY_LAN_Data\mizanify_lan_demo.db
+Demo accounts present: yes (4 accounts: beneficiary, caseworker, supervisor, admin)
+Login test results (HTTPS, CA verified):
+  demo.beneficiary@example.com -> 200
+  demo.caseworker@example.com   -> 200
+  demo.supervisor@example.com   -> 200
+  demo.admin@example.com        -> 200
+Root cause of reported login failure: the 1.0 release host did not display a
+window (PyInstaller --noconsole / pywebview issue), so the user could not
+reach the login UI; additionally default port 8000 collides with a pre-existing
+process on this host. Using the corrected 1.1 release on a free port, all
+demo roles authenticate successfully. No password reset or account changes
+were performed; authentication/RBAC untouched.
+Protected DB hashes unchanged:
+  mizanify.db    28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+  manual_test.db 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+================================================================================

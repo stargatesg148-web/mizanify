@@ -1,0 +1,10 @@
+MIZANIFY - MT-008C3 DEACTIVATED USER REPORT
+Task ID: MT-008C3
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+TESTS: 4 passed (valid, cross-user, expired, deactivated).
+
+Deactivated user: 403 rejection, approval status failed (not executed), handler count 0.
+
+FINAL CLASSIFICATION: PASS

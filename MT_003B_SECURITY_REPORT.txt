@@ -1,0 +1,23 @@
+MIZANIFY - MT-003B SECURITY REPORT
+Task ID: MT-003B
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+TEST DB: D:\MIZANIFY\backend\test_isolated.db
+
+PERMISSIONS TIMEOUT DIAGNOSIS:
+- Hangs at "Org2 CaseWorker accessing Org1 services" step.
+- Backend becomes unresponsive (SQLite lock contention under sequential load).
+- Root cause: SQLite file-level locking during concurrent/rapid requests; not a cross-tenant leak (prior request returned 200 OK).
+
+RESULTS:
+- test_security.py: 10/10 PASS (MT-003A).
+- test_e2e_journey.py: 17/17 PASS (MT-003A).
+- test_permissions.py: TIMEOUT (not completed).
+
+AI TOOL AUTHORIZATION:
+- No dedicated AI tool test scripts exist.
+- Code review: handlers receive current_user + db; org scoping via user.organization_id; approvals revalidated in confirm_approval.
+- Not executed as automated tests -> not claimed PASS.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

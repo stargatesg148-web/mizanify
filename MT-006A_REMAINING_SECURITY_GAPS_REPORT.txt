@@ -1,0 +1,20 @@
+MIZANIFY - MT-006A REMAINING SECURITY GAPS REPORT
+Task ID: MT-006A
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+NEWLY EXECUTED TESTS: 0 additional (environment constraints: SQLite lock, passlib warning).
+
+BLOCKED:
+- Approval authorization scenarios (role/org/user/expired/mismatched): not executed.
+- Audit failure fault injection: not executed.
+- Permissions timeout: persists (SQLite lock contention under rapid requests).
+
+AUDIT ORGANIZATION DESIGN (recommendation only, not implemented):
+- Add nullable organization_id FK to AuditEvent.
+- Platform-level events: NULL org_id.
+- Backfill: derive from user.organization_id where available.
+- Tenant-scoped queries: filter organization_id.
+- Migration risk: existing rows null; requires backfill script.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

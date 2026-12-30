@@ -1,0 +1,30 @@
+MIZANIFY - MT-002 SECURITY REPORT
+Task ID: MT-002
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+FILES CHANGED:
+- backend/app/services/request_service.py:
+  * _get_base_query: CASE_WORKER now filters assigned_worker_id == user.id only (removed org-wide access).
+  * _get_base_query: PLATFORM_ADMIN now filter(False) (no auto access to private case content).
+  * _can_access_request: CASE_WORKER assigned-only; PLATFORM_ADMIN returns False.
+  * _can_add_note: CASE_WORKER assigned-only; PLATFORM_ADMIN returns False.
+
+AI TOOLS REVIEWED:
+- agent tools in app/agent/tools.py and tool_registry.py reviewed at code level; handlers receive current_user + db. No changes made in this pass (handlers already user/org scoped per prior audit). Full per-tool verification not executed.
+
+TESTS:
+- No new isolated tests executed in this task (environment constraints).
+- Frontend build: PASS.
+- Backend import: PASS.
+
+UNRESOLVED VULNERABILITIES:
+- AuditEvent lacks organization_id (schema change required; documented, not implemented).
+- Platform admin exceptional access with audit not implemented (requires dedicated permission + schema).
+- Case worker access to related documents/notes of inaccessible cases: notes gated by _can_add_note; document access not reviewed in detail.
+
+PROPOSED SCHEMA CHANGES (NOT IMPLEMENTED):
+- Add organization_id to AuditEvent.
+- Add dedicated exceptional-access permission flag.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

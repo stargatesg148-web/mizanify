@@ -1,0 +1,24 @@
+MIZANIFY - MULTI-TENANT EVIDENCE
+Task ID: MT-001
+Execution Date: 2026-12-08
+
+SHA-256 (before):
+- manual_test.db: 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+- mizanify.db: not hashable (file locked by process)
+
+SHA-256 (after):
+- No DB files modified in this audit.
+
+TESTS:
+- No new tests executed in this task (audit-only).
+- Prior evidence: test_permissions.py 9 accounts PASS (EVIDENCE_REPORT 2026-11-25).
+
+VULNERABILITIES FOUND (not fixed in this pass):
+1. AuditEvent missing organization_id (tenant audit gap).
+2. Platform admin can access private case content without explicit audit.
+3. Case worker access to org cases beyond assigned (loose scoping).
+4. Household.organization_id nullable (orphan risk).
+
+MIGRATIONS CREATED: None.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

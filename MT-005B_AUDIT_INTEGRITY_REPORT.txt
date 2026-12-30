@@ -1,0 +1,23 @@
+MIZANIFY - MT-005B AUDIT INTEGRITY REPORT
+Task ID: MT-005B
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+CHANGES:
+- backend/app/api/v1/routes.py: confirm_approval now commits execution result + AuditEvent in a single transaction. Audit failure rolls back the execution (approval marked failed, HTTP 400). No silent swallow.
+
+BACKUP:
+- backend/app/api/v1/routes.py.bak_mt005b
+
+TESTS:
+- Backend import: PASS.
+- No isolated approval tests re-run in this task (environment constraints).
+
+REPLAY/IDEMPOTENCY:
+- Reuse of executed approval returns cached result (200) — documented as intentional idempotency. Handler not re-invoked (status already executed, early return path).
+
+REMAINING RISKS:
+- AuditEvent has no organization_id column (schema change proposed, not implemented).
+- SQLite concurrency concerns.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

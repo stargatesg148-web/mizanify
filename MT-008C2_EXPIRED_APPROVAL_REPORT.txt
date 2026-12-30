@@ -1,0 +1,10 @@
+MIZANIFY - MT-008C2 EXPIRED APPROVAL REPORT
+Task ID: MT-008C2
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+TESTS: test_valid_approval, test_cross_user_approval_rejected, test_expired_approval_rejected — 3 PASSED.
+
+Expired approval: 400 rejection, status remains pending/expired, handler count 0.
+
+FINAL CLASSIFICATION: PASS

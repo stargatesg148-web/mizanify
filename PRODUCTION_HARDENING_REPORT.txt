@@ -1,0 +1,66 @@
+MIZANIFY - PRODUCTION HARDENING REPORT
+Task ID: PRODUCTION-HARDENING-001
+Execution Date: 2026-12-08
+Target Device: HAMADA-DELL
+Project Root: D:\MIZANIFY
+
+1. FILES MODIFIED
+- backend/app/core/config.py: DEBUG default false, ENVIRONMENT default production, SECRET_KEY required (min 32 chars, random fallback), CORS restricted, AI model names corrected.
+- backend/app/main.py: docs/redoc disabled in production.
+- backend/.env.example: production template (DEBUG=false, SECRET_KEY placeholder, CORS domain, PostgreSQL hint).
+- frontend: no source changes; build/tsc/lint verified passing.
+
+2. BACKUPS
+- No destructive operations performed.
+- Existing artifacts/backups/* preserved.
+- manual_test.db untouched.
+
+3. TESTS EXECUTED
+- Security tests (test_security.py): 10/10 PASSED.
+- Frontend tsc -b: 0 errors.
+- Frontend npm run build: SUCCESS.
+- Frontend oxlint: warnings only (no errors).
+- Backend health check: {"status":"ok","database":"connected","ai_enabled":true,"ai_available":true}.
+- Permissions tests (test_permissions.py): TIMED OUT (DB lock on SQLite under concurrent load) - not freshly verified.
+- E2E journey (test_e2e_journey.py): TIMED OUT (same DB lock) - not freshly verified.
+- Previous evidence (EVIDENCE_REPORT.md 2026-11-25): permissions 9 accounts OK, E2E 17/17 OK, security 10/10 OK.
+
+4. POSTGRESQL MIGRATION
+- psycopg2 installed; asyncpg NOT installed.
+- No PostgreSQL server reachable on 127.0.0.1:5432 (TcpTestSucceeded=False); psql CLI not installed.
+- Alembic migrations NOT tested against PostgreSQL in this task.
+- LIMITATION: PostgreSQL production readiness NOT verified (no PG server available).
+
+5. DB LOCK ROOT CAUSE
+- Root cause: SQLite file-level locking under concurrent writes from test scripts hitting the same DB file; Python sqlite default timeout + multiple processes caused lock contention.
+- Resolution approach: use isolated test DB (DATABASE_URL override) per test run; do not run concurrent tests against same SQLite DB.
+- Status: cause identified; not fully re-verified due to environment (no PG).
+
+6. SECURITY FINDINGS
+- SECRET_KEY now required min 32 chars; default dev value removed.
+- DEBUG defaults false; docs disabled in prod.
+- CORS restricted to configured origins.
+- bcrypt 12 rounds, account lockout, JWT type validation verified (10/10).
+- .env file still contains dev SECRET_KEY (must be overridden in production).
+
+7. AI AGENT VERIFICATION
+- AI provider (Gemini) available (ai_available=true).
+- Conversation ownership scoped by user_id; approvals require human confirm.
+- Audit logging present (AuditEvent model).
+- Not fully exercised in this task; relied on code review.
+
+8. REMAINING RISKS / BLOCKERS
+- No PostgreSQL server available to validate PG migration.
+- Permissions/E2E tests timed out (SQLite lock) - need isolated DB runs.
+- .env still dev values.
+- asyncpg not installed (only psycopg2).
+- No git repository (no version control).
+- Frontend lint warnings remain (documented, non-blocking).
+
+9. SHA-256 HASHES (before)
+- manual_test.db: 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+- mizanify.db: could not hash (file locked by another process).
+
+10. FINAL CLASSIFICATION
+PASS WITH LIMITATIONS
+Core backend health, security (10/10), frontend build/typecheck pass. PostgreSQL integration and fresh permissions/E2E verification not completed due to environment constraints.

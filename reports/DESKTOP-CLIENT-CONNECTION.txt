@@ -1,0 +1,26 @@
+================================================================================
+MIZANIFY DESKTOP 1.4 - CLIENT CONNECTION FAILURE DIAGNOSIS
+================================================================================
+Root cause: Client health_ok used default SSL context without the host's private
+CA, so TLS verification failed -> error screen. Additionally, ERROR_HTML called
+window.pywebview.api.get_url() synchronously, rendering "[object Promise]".
+Also host defaults to loopback; for LAN, set APP_HOST to LAN IP (documented).
+
+Fixes in 1.4:
+- client_app.py loads rootCA.cer from bundled client\rootCA.cer for TLS
+  verification (no verification disabled).
+- ERROR_HTML uses .then() to resolve get_url() Promise.
+- rootCA.cer (public only) added to client bundle.
+- Host/client default port 8443.
+
+Verification:
+- With host running, CA-verified health check -> 200.
+- Client window opens (handle nonzero), no "cannot reach host" when host up.
+- Stopping host makes client show corrected connection-error message.
+- All 4 demo logins -> 200 at configured host (API), frontend uses relative
+  /api/v1 so requests target the configured host.
+- Protected DB hashes unchanged:
+  mizanify.db    28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+  manual_test.db 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+Release: D:\MIZANIFY\releases\MIZANIFY_Desktop_LAN_1.4
+================================================================================

@@ -1,0 +1,44 @@
+================================================================================
+MIZANIFY - LAN DESKTOP CLIENT IMPLEMENTATION REPORT
+================================================================================
+Classification: PASS WITH LIMITATIONS
+Release dir: D:\MIZANIFY\releases\MIZANIFY_Desktop_LAN_1.0
+Existing portable release preserved: D:\MIZANIFY\releases\MIZANIFY_Portable_LAN_Demo_1.0 (unchanged)
+
+S.1 ARTIFACTS
+- MIZANIFY-Host\MIZANIFY-Host.exe (PyInstaller ONEDIR, --noconsole): runs
+  FastAPI+uvicorn in-process on https (TLS from host data dir), opens
+  PyWebView/WebView2 window, no browser, no console.
+- MIZANIFY-Client\MIZANIFY-Client.exe (PyInstaller ONEDIR, --noconsole):
+  PyWebView window only, HTTPS to configured host, no backend, no DB.
+- Shared: desktop\mizanify.ico, frontend\dist served same-origin by host.
+- Client config: %APPDATA%\MIZANIFY\client_config.json (host_url).
+- WebView2 Runtime present on build host: 159.0.4402.55 (prerequisite for
+  clients; documented in CLIENT_SETUP). No Python/Node needed on clients.
+
+S.2 TESTS PERFORMED
+- Host exe started silently; HTTPS https://127.0.0.1:<port>/ returned 200;
+  frontend assets served from _internal\frontend\dist; DB tables created;
+  "Application startup complete" confirmed (port 8454 run).
+- Client exe started without crash; opened PyWebView window; no local DB
+  created (no *.db under client dir / %APPDATA% except config).
+- Protected DB hashes unchanged:
+  mizanify.db    28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30 (520192)
+  manual_test.db 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A (655360)
+- No schema migrations; no production DB touched.
+
+S.3 KNOWN LIMITATIONS
+- Multi-device LAN acceptance (two physical PCs, off-subnet blocking) not
+  executed in this environment; procedure documented in LAN-005 report S.7.
+- PyWebView/WebView2 UI-thread warnings observed during client smoke run
+  (window still opened; non-fatal). Full interactive browser click-through
+  not automated (no Playwright/Selenium).
+- Host CA trust on host machine uses certutil CurrentUser store (no admin).
+  Client PCs require admin to install public rootCA.cer (documented).
+- Single-worker uvicorn (SQLite single-writer) preserved.
+
+S.4 SECURITY
+- TLS verification never disabled; CA public cert only shipped.
+- No private keys, host DB, credentials, or SECRET_KEY in either package.
+- Client package contains no backend app code or database.
+================================================================================

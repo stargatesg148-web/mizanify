@@ -1,0 +1,359 @@
+================================================================================
+MIZANIFY -- POP-002: POPULATION & DISTRIBUTION BACKEND FOUNDATION
+Target: HAMADA-DELL  |  Project: D:\MIZANIFY  |  Shell: Windows PowerShell 5.1
+Date: 2026-12-12  |  Scope: backend model + service layer ONLY (no routes,
+no frontend, no migrations, no deployment)
+================================================================================
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS
+  All critical tenant-isolation, duplicate-counting, split-transaction and
+  authorization tests pass (see Section 6). Limitations (full suite not run,
+  API/routes out of scope, deferred future-migration items) are listed in
+  Section 8. STOP after POP-002 per instructions: no migrations/deployment.
+
+--------------------------------------------------------------------------------
+SECTION 1 -- APPROVED DECISIONS IMPLEMENTED
+--------------------------------------------------------------------------------
+D1 Household head: Household.primary_beneficiary_id is now nullable=True with
+   the UNIQUE constraint removed IN THE MODEL DESIGN (models/__init__.py:141).
+   User.household (1:1, uselist=False) replaced by User.households (1:N).
+   HouseholdResponse.primary_beneficiary_id -> Optional[int] (schemas:215).
+   NOTE: this model-design change is NOT applied to any existing database
+   file (no migration executed/created). It takes effect in a fresh DB built
+   from current models (synthetic test DBs) and will require the future
+   Alembic migration documented in Section 8 for production/manual DBs.
+D2 Age groups: exactly 0-4, 5-11, 12-17, 18-24, 25-59, 60+, unknown
+   (population_service.AGE_GROUPS; age_group_for_dob() incl. unknown-DOB).
+D3 Location types: camp, settlement, area, district, governorate, country
+   (+ other for extensibility). Parent-child hierarchy is a self-FK chain
+   with NO hard-coded depth; cycle/self/inactive/cross-org parents rejected.
+D4 Permissions: CASE_WORKER may record movements + distributions in-org;
+   SUPERVISOR/ORG_ADMIN approve/reject splits (+void distributions);
+   existing tenant isolation preserved (org derived from actor; platform
+   admin must pass organization_id explicitly -- no assumed extra grants).
+D5 Duplicates: same idempotency_key = replay of same row; same
+   receipt_reference (per org) = blocked (ValueError); same household+item+
+   campaign again with a NEW key = allowed with "possible duplicate" warning
+   (legitimate multi-round aid is never hard-blocked).
+D6 Audit: POP writes audit-log via existing AuditEvent fields
+   (user_id/action/resource_type/resource_id/details/success). The intended
+   organization_id column on audit_events was NOT added -- that would alter
+   an existing schema and requires the future migration (Section 8).
+
+--------------------------------------------------------------------------------
+SECTION 2 -- FILES INSPECTED AND MODIFIED
+--------------------------------------------------------------------------------
+Inspected (read before changing):
+  backend/app/models/__init__.py (545 lines; Household L136-163, User L48-82)
+  backend/app/schemas/__init__.py (HouseholdResponse L212-223)
+  backend/app/api/v1/routes.py household section + _authorize_household_*,
+    _log_audit (grep over all routes for .household / primary_beneficiary_id:
+    only routes.py:353,365,383,387,442 + tests -- no code uses User.household)
+  backend/app/services/{request_service,assessment_service,auth_service}.py
+    patterns (org checks, idempotency, _log_audit), core/dependencies.py,
+    core/security.py, db/session.py, tests/conftest.py, tests/test_households.py
+  D:\MIZANIFY\reports\POP-001_ARCHITECTURE_AUDIT.txt (prior approved design)
+  backend/alembic/versions/* (8 files, inventoried; NOT modified)
+
+Modified:
+  backend/app/models/__init__.py
+    - import text (for partial unique index); User.households relationship;
+      Household.primary_beneficiary_id nullable, unique removed;
+      Household pop collections (location_periods, demographic_counts,
+      membership_history, split_requests/events, aid_distributions);
+      +9 NEW tables appended (Section 3). AuditEvent unchanged.
+  backend/app/schemas/__init__.py
+    - HouseholdResponse.primary_beneficiary_id: int -> Optional[int] = None
+      (only schema change; no POP schemas/routes added in this task).
+  backend/app/services/population_service.py  (NEW, ~650 lines)
+  backend/tests/test_population.py            (NEW, 18 tests)
+Created (synthetic test artifact):
+  backend/population_test.db  (NEW empty file built by standalone check via
+    Base.metadata.create_all on that file only; SHA256 in Section 7)
+Not modified: routes.py, frontend/*, alembic/*, .env files, any existing .db.
+
+--------------------------------------------------------------------------------
+SECTION 3 -- MODELS IMPLEMENTED (backend/app/models/__init__.py, appended)
+--------------------------------------------------------------------------------
+All new tables carry organization_id FK NOT NULL indexed (services/requests
+pattern), timestamps where mutable, CHECK constraints where shown.
+ 1 Location locations: organization_id, parent_id FK locations.id NULL,
+   location_type, name/name_en, code, description, is_active default True,
+   created_by. UNIQUE(organization_id,code). parent/children self-rel.
+ 2 HouseholdLocationPeriod household_location_periods: organization_id,
+   household_id, location_id, effective_from/to(NULL=open), reason, source,
+   source_detail, recorded_by. CHECK(to IS NULL OR to>from).
+ 3 HouseholdDemographicCount household_demographic_counts: organization_id,
+   household_id, age_group, sex, count, effective_from/to, source,
+   recorded_by. CHECK(count>=0, to>from). THE aggregate-only store; unnamed
+   people are NEVER FamilyMember rows.
+ 4 HouseholdMembershipHistory household_membership_history: organization_id,
+   household_id, family_member_id XOR head_user_id (CHECK exactly one),
+   effective_from/to, reason, source, recorded_by. Membership != residence
+   (residence is table 2 of the person's household); both are history.
+ 5 HouseholdSplitRequest household_split_requests: organization_id,
+   parent_household_id, status pending/approved/rejected, proposed_head_user_id,
+   destination_location_id, member_ids_json, aggregate_allocations_json,
+   effective_at, reason/source/notes, requested_by, reviewed_by/at,
+   rejection_reason, result_child_household_id. Pending = NO changes applied.
+ 6 HouseholdSplitEvent household_split_events: organization_id,
+   parent_household_id, child_household_id UNIQUE, split_request_id UNIQUE
+   NULL, effective_at, reason, source, operator_id. CHECK(parent!=child).
+   Written ONLY on approval; traceable lineage parent->child.
+ 7 DistributionCampaign distribution_campaigns: organization_id, name/name_en,
+   code, location_id NULL, starts_at/ends_at, status draft/active/closed,
+   description, created_by. UNIQUE(organization_id,code) + CHECK via service
+   (ends>=starts).
+ 8 DistributionItem distribution_items: organization_id, campaign_id,
+   service_id FK services.id NULL (catalogue link; cross-org rejected),
+   item_name, unit, planned_quantity >=0 CHECK, notes.
+ 9 AidDistribution aid_distributions: organization_id, campaign_id, item_id,
+   household_id NOT NULL (context household at distribution date, frozen),
+   family_member_id NULL (specific person if any), assistance_request_id
+   NULL, location_id NOT NULL + location_name_snapshot frozen,
+   location_period_id NULL (household residence period covering date),
+   quantity>0 CHECK, distributed_at, distributed_by, receipt_reference NULL,
+   idempotency_key NOT NULL, status recorded/voided, void_reason/voided_by.
+   UNIQUE(organization_id,campaign_id,item_id,idempotency_key);
+   UNIQUE partial index (organization_id,receipt_reference)
+   WHERE receipt_reference IS NOT NULL (sqlite_where).
+Reused unchanged: households (extended head only), family_members (user_id
+still NOT NULL -- see limitation L-3), users, organizations, services,
+assistance_requests, audit_events, beneficiary_profiles. No parallel
+family/person registry was created.
+
+--------------------------------------------------------------------------------
+SECTION 4 -- SERVICE IMPLEMENTED (app/services/population_service.py)
+--------------------------------------------------------------------------------
+Class PopulationService(db). Errors: PermissionError (role/org), ValueError
+(validation/state). Every write: validate -> mutate -> _log_audit -> commit;
+multi-step operations (create household, split approval, distribution)
+wrap in try/except with rollback so failures never partially apply.
+
+ Locations: create_location (ORG_ADMIN/platform), get/list (staff),
+   update_location_parent (cycle/self/cross-org/inactive checks),
+   deactivate_location (soft; history preserved), descendant_location_ids.
+ Households: create_household (ORG_ADMIN/platform; head optional -- head
+   must be a same-org BENEFICIARY user; initial members, demographic
+   buckets, initial location period, head membership row -- all atomic),
+   get/list_households (staff/own-beneficiary scoping), register_member
+   (opens membership; aggregate_bucket conversion decrements bucket in the
+   same transaction), deactivate_member (closes membership + inactive).
+ Counting: _breakdown_for_household + get_breakdown implements rule C-1:
+   TOTAL = head-tenure(0/1) + member tenures covering date + aggregate
+   buckets covering date. Stored households.household_size is NEVER used.
+   Legacy fallback (households with zero membership rows): head + active
+   members (documented; POP-created households always have history rows).
+ Movements: record_movement (CASE_WORKER/SUPERVISOR/ORG_ADMIN/platform):
+   same-org active location; closes open period at effective_at and opens
+   the new period in one commit; backdated/overlapping/duplicate-start
+   rejected (ValueError) with history untouched; household id/reference
+   never change. movement_history / location_at expose full history.
+ Demographics: set_demographic_counts (ORG_ADMIN/platform): close all open
+   buckets, open replacements (zero buckets skipped), duplicate-bucket and
+   bad age/sex/count rejected.
+ Transfer: transfer_member (SUPERVISOR/ORG_ADMIN/platform) closes source
+   membership, opens destination membership, repoints member cache --
+   members can therefore reside under households at different locations.
+ Split workflow: request_split (CASE/SUPERVISOR/ORG_ADMIN/platform;
+   validates open members, bucket sufficiency at effective_at, head,
+   destination; stores PENDING request only) -> approve_split
+   (SUPERVISOR/ORG_ADMIN/platform, approver != requester; revalidates all
+   state, then ONE transaction: child household, split event, head-tenure
+   close/open if head moves, member tenure close/open + household_id cache,
+   aggregate bucket close/split/remainder, child location period, request
+   approved) / reject_split (SUPERVISOR/ORG_ADMIN, != requester, reason
+   required; zero membership changes). Any approval failure rolls back:
+   no child, no event, members unmoved, request stays pending (tested).
+ Distributions: create/activate/close campaigns + create items
+   (ORG_ADMIN/platform; closed campaign immutable). record_distribution
+   (CASE_WORKER+): idempotent replay by key; draft/closed/out-of-window
+   rejected; household residence period MUST cover distributed_at and the
+   supplied location MUST equal that period's location (snapshot frozen:
+   location_id + name + period id); member recipients must have membership
+   in that household covering the date; same receipt in org blocked;
+   prior same household+item+campaign => allowed with possible-duplicate
+   WARNING (multi-round aid preserved). void_distribution
+   (SUPERVISOR/ORG_ADMIN): status voided + reason/by, row never deleted.
+ Reports: population_by_location (leaf grouping, optional location-subtree
+   rollup filter, point-in-time as_of) and distribution_coverage
+   (denominator defined in code docstring: org households resident in
+   campaign location subtree at campaign start; received = recorded only).
+
+--------------------------------------------------------------------------------
+SECTION 5 -- PERMISSION RULES IMPLEMENTED
+--------------------------------------------------------------------------------
+Actor org derivation (_actor_org): non-platform actor org = actor.organization_id
+(foreign explicit org => PermissionError; org-less actor => PermissionError);
+PLATFORM_ADMIN must pass organization_id explicitly (ValueError otherwise) --
+no additional platform permissions were assumed or granted.
+  Capability                         BENEFICIARY CASE_WKR SUPERVISOR ORG_ADMIN PLATFORM*
+  create/edit/deactivate locations   deny        deny     deny       allow      allow
+  list/get locations, households,    own hh only allow    allow      allow      allow
+    breakdowns, coverage (staff read)
+  create household, set demographics deny        deny     deny       allow      allow
+  register/deactivate member (svc)   deny        deny     deny       allow      allow
+  record movement                    deny        ALLOW    allow      allow      allow
+  transfer member                    deny        deny     allow      allow      allow
+  request split                      deny        allow    allow      allow      allow
+  approve/reject split               deny        deny     ALLOW(!=req) ALLOW(!=req) ALLOW(!=req)
+  create/activate/close campaign,    deny        deny     deny       allow      allow
+    create item
+  record distribution                deny        ALLOW    allow      allow      allow
+  void distribution                  deny        deny     ALLOW      allow      allow
+  *PLATFORM_ADMIN always requires explicit organization_id / is org-scoped
+  to the target row's organization (household/location/campaign checks).
+Existing route-level rules are untouched (household edit for beneficiary/
+org_admin, case_worker read-only there) -- this task adds NO routes.
+
+--------------------------------------------------------------------------------
+SECTION 6 -- DATABASE USED, COMMANDS, EXACT TEST RESULTS
+--------------------------------------------------------------------------------
+Isolation confirmation:
+  * pytest suites (tests/test_population.py, tests/test_households.py) ran
+    under backend/tests/conftest.py, which sets DATABASE_URL to a fresh
+    tempfile.mkstemp *_households_test.db BEFORE app import and deletes it
+    at exit (atexit). Production/shared DBs were never referenced.
+  * Standalone check used the NEW file backend/population_test.db (verified
+    non-existent before the run; script refuses to overwrite an existing
+    file). Tables were built there with Base.metadata.create_all on that
+    empty synthetic file only -- that is test-schema bootstrap for a new
+    file, NOT a migration and NOT an alteration of any existing database.
+  * No Alembic command was run; alembic/versions still contains exactly the
+    original 8 files (listed in verification output). No migration file
+    was created.
+
+Exact commands (workdir D:\MIZANIFY\backend unless noted):
+  1) python -m pytest tests/test_population.py -v
+     FIRST RUN: 16 passed, 2 failed (185.37s). Both failures were wrong
+     assertions in the NEW test file, not service defects:
+       - test_unknown_age_handling: seed head ben1 has no DOB, so unknown
+         named = head+member = 2, test expected 1.
+       - test_location_hierarchy...: miscounted parent chain (3, not 4).
+     Fixed assertions (set head DOB in-test; correct chain depth).
+  2) python -m pytest tests/test_population.py::test_unknown_age_handling
+       tests/test_population.py::test_location_hierarchy_and_invalid_parents -v
+     RESULT: 2 passed in 11.69s. => Population suite total: 18/18 passed.
+     Individual results (all PASSED, 18 test functions):
+       test_household_without_registered_head_aggregate_only
+       test_named_household_head_counted_exactly_once
+       test_mixed_no_double_counting_and_aggregate_conversion
+       test_unknown_age_handling
+       test_same_head_multiple_households_allowed
+       test_location_hierarchy_and_invalid_parents
+       test_household_movement_history_preserved
+       test_distribution_snapshot_history_and_replay
+       test_duplicate_receipt_blocked_legit_rounds_allowed
+       test_aggregate_only_household_receives_distribution
+       test_split_approval_flow
+       test_split_rejection_and_separation_of_duties
+       test_split_rollback_on_failure
+       test_transfer_member_to_existing_household_other_location
+       test_cross_tenant_access_denial
+       test_unauthorized_role_access
+       test_void_and_coverage_reports
+  3) python -m pytest tests/test_households.py -q   [REGRESSION]
+     RESULT: 13 passed, 0 failed in 178.13s (1978 pre-existing deprecation
+     warnings: pydantic v1 config/validators, utcnow, anyio, on_event).
+  4) python C:\Users\HAMADA~1\AppData\Local\Temp\kilo\pop002\pop002_standalone.py
+     RESULT: exit 0. Output lines:
+       PASS aggregate-only household breakdown 3
+       PASS movement history preserved
+       PASS duplicate receipt blocked, replay idempotent
+       PASS split approval with aggregate allocation, parent+child totals 2+1=3
+       POP002_STANDALONE_ALL_PASS target=D:\MIZANIFY\backend\population_test.db size=856064
+     (A "(trapped) error reading bcrypt version" line from passlib precedes
+      output -- pre-existing environment warning, also seen in POP-001.)
+Failures summary: no service failures remain. Full-suite limitation in S.8.
+Coverage vs required test list: headless HH yes; named members yes;
+aggregate-only yes; mixed/no-double-count yes; unknown age yes; hierarchy +
+invalid parents yes; movement history yes; split approval+rejection yes;
+split rollback yes; members at different locations (split + transfer) yes;
+distribution snapshots yes; duplicate receipt/idempotency yes; legit
+multiple rounds yes; cross-tenant yes; unauthorized roles yes; existing
+household regression (13) yes.
+
+--------------------------------------------------------------------------------
+SECTION 7 -- PROTECTED DATABASES UNTOUCHED; NO MIGRATION EXECUTED
+--------------------------------------------------------------------------------
+SHA256 (Get-FileHash, read-only) + length + LastWriteTimeUtc BEFORE and AFTER:
+  backend/mizanify.db (production):
+    BEFORE Length=520192 LastWrite=2026-12-08T15:28:53.9536546Z
+      SHA256=28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+    AFTER  Length=520192 LastWrite=2026-12-08T15:28:53.9536546Z
+      SHA256=28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+    => UNCHANGED (byte-identical; timestamp proves no write occurred)
+  backend/manual_test.db (shared):
+    BEFORE Length=655360 LastWrite=2026-12-08T15:24:19.4936003Z
+      SHA256=5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+    AFTER  Length=655360 LastWrite=2026-12-08T15:24:19.4936003Z
+      SHA256=5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+    => UNCHANGED
+  backend/population_test.db (NEW synthetic): created this task only for the
+    standalone check; SHA256=594337AA7714136DE2659314AA5B756300B3CA6ACA99EB3D82508CBB3E509199
+Confirmation: NO migration was executed (no alembic command run), NO
+migration file was created, production and shared DB contents were never
+opened with SQLite, and no existing data was deleted or overwritten.
+(Footnote: pytest updates backend/.pytest_cache and __pycache__ only.)
+
+--------------------------------------------------------------------------------
+SECTION 8 -- LIMITATIONS AND FUTURE MIGRATION (approval required; STOP here)
+--------------------------------------------------------------------------------
+L-1 Full suite NOT run: only tests/test_population.py (18) +
+    tests/test_households.py (13) executed. Remaining backend/tests
+    (cases 20, assessments 26, services 14, agent 6, e2e 5, emergency 5 by
+    POP-001 inventory) and ~16 root harnesses (several bound to fixed
+    test_*.db filenames, excluded by the isolated-DB boundary) were NOT
+    executed. Claiming full-suite PASS would be false; hence
+    PASS WITH LIMITATIONS.
+L-2 No API routes/schemas (beyond the one-field HouseholdResponse fix) and
+    no frontend were implemented -- scope was model + service foundation.
+    Existing routes still assume a head: POST /households/{id}/members sets
+    FamilyMember.user_id = household.primary_beneficiary_id (routes.py:442),
+    which would fail for a HEADLESS household via HTTP until the future API
+    task wires members through PopulationService.register_member. Legacy
+    member writes via routes also do not create membership-history rows
+    (breakdown falls back to active-member counting for such households).
+L-3 FamilyMember.user_id remains NOT NULL (existing column, not altered).
+    Service fallback for headless households uses the registrar actor as
+    owner user_id. FUTURE MIGRATION CANDIDATE (needs approval): make
+    family_members.user_id nullable once membership history is universal,
+    so named persons need no User owner at all.
+L-4 FUTURE MIGRATION REQUIRED before any existing DB can use POP-002
+    (documented here per boundary; NOT created/applied in this task):
+      a) households.primary_beneficiary_id: drop UNIQUE, set NULLABLE;
+      b) CREATE the 9 new tables exactly as modelled (Section 3);
+      c) (deferred D6) audit_events ADD organization_id FK NULLABLE;
+      d) (optional, deferred) households ADD origin_household_id /
+         current_location_id -- deliberately NOT modelled in POP-002:
+         lineage lives in household_split_events, current location is
+         derived from the open period; add caches only if profiling demands.
+      e) Backfill (on a COPY, read-only profiling first): membership rows
+         from current Household/FamilyMember links; initial location
+         periods cannot be invented from free-text city/district -- they
+         start at go-live with effective_from = backfill date, flagged.
+    Until that migration is approved and applied through the normal Alembic
+    process, existing databases keep the old household constraint and the
+    9 tables simply do not exist there (app create_all on boot does not
+    alter existing tables; new tables WOULD be created by create_all on
+    next boot against any DB -- deploy caution: POP-002 code must not be
+    deployed to a shared environment before the migration decision, or
+    boots must be controlled. This is a deployment-gating note, no action
+    taken in this task.)
+L-5 Movement overlap protection is service-layer (single-writer assumption
+    + transaction); a partial-unique-index/DB exclusion guard for the open
+    period is a future-migration hardening candidate (noted in POP-001).
+L-6 Member-level temporary residence (person away from household without
+    split/transfer) is out of scope: residence is modelled per household,
+    membership per person -- distinguishable as required, and different-
+    location members are achieved via split/transfer (tested). A future
+    member_residence_periods table would be needed for temporary absence.
+L-7 population_test.db (standalone artifact) is left in backend/ as
+    evidence of the isolated run (precedent: other test_*.db harnesses);
+    it contains only synthetic POP002-seeded rows invented by the script.
+    It must never be used as a data source. Deleting it is safe.
+
+================================================================================
+END OF POP-002 -- STOP. No migrations created or executed; no deployment.
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS
+================================================================================

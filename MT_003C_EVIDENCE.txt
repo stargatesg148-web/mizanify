@@ -1,0 +1,10 @@
+MIZANIFY - MT-003C EVIDENCE
+Task ID: MT-003C
+Execution Date: 2026-12-08
+
+Commands:
+- uvicorn isolated backend port 8001 -> running
+- POST /api/v1/auth/login (caseworker2@msa.gov.sa) -> 401
+- Direct verify_password('Worker123!', hash) -> True
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

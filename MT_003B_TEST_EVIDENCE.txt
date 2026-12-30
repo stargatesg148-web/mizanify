@@ -1,0 +1,11 @@
+MIZANIFY - MT-003B TEST EVIDENCE
+Task ID: MT-003B
+Execution Date: 2026-12-08
+
+Commands:
+- uvicorn app.main:app --port 8001 (isolated DB) -> running
+- $env:TEST_BASE_URL='http://127.0.0.1:8001/api/v1'; python test_permissions.py -> TIMEOUT (exit 1, ConnectionError after hang)
+
+Results: security 10/10 PASS, e2e 17/17 PASS, permissions TIMEOUT.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

@@ -1,0 +1,1106 @@
+================================================================================
+MIZANIFY -- POP-001: POPULATION & DISTRIBUTION ARCHITECTURE AUDIT
+Target: HAMADA-DELL  |  Project: D:\MIZANIFY  |  Environment: Windows PowerShell 5.1
+Date: 2026-12-12  |  Phase: AUDIT + DESIGN ONLY (no implementation, no migrations)
+================================================================================
+
+FINAL STATUS: PASS WITH LIMITATIONS
+  Audit and design proposal are complete. No schema was changed, no migration
+  was executed, and no production/shared database was opened via SQLite.
+  Limitations are listed in Section 13.
+
+STOP CONDITION HONOURED: This report stops at audit + design. Implementation
+(schema changes / migrations / routes) requires explicit approval.
+
+--------------------------------------------------------------------------------
+SECTION 0 -- EXECUTIVE SUMMARY
+--------------------------------------------------------------------------------
+MIZANIFY today has a beneficiary-centric household profile, NOT a population
+register:
+
+  * Household requires a named beneficiary User as its head
+    (primary_beneficiary_id NOT NULL + UNIQUE). Aggregate-only households
+    (demographic counts with no named persons) cannot be represented.
+  * FamilyMember rows are the only representation of household members.
+    There is no aggregate/demographic-count concept, so any future attempt
+    to mix named + aggregate counts on top of the free-text household_size
+    integer would double-count.
+  * Location is free text only (address / city / district strings on
+    households and beneficiary_profiles). There is no locations table, no
+    geographic hierarchy, no movement history, and no household separation.
+  * There are no campaigns, distribution items, or distribution records.
+    Service is a catalogue concept (org-admin managed services with
+    requirements/approval lifecycle); it is not an aid-distribution ledger.
+  * Zero hits for population capability: a codebase search for
+    location / campaign / distribution / aggregate / population / movement /
+    relocation / settlement (excluding node_modules) returned only UI label
+    strings ("Location" caption, window.location, date .split('T')).
+    No routes, models, services, or pages implement any POP-001 capability.
+
+Reusable foundations are strong and must be preserved:
+  organizations / users (roles), households + family_members (extend, do not
+  duplicate), services + service_categories (aid catalogue link),
+  assistance_requests (keep separate; optional traceability link only),
+  audit_events (extend resource types), the organization_id tenant pattern
+  used correctly on services/requests/assessments, JWT + require_roles,
+  idempotency pattern on assistance_requests, soft-deactivation pattern,
+  and the isolated-DB pytest harness in backend/tests/conftest.py.
+
+Recommendation in one line: EXTEND households + family_members, ADD 8 new
+tables (locations, household_location_periods, household_demographic_counts,
+household_membership_history, household_split_events, distribution_campaigns,
+distribution_items, aid_distributions), make organization_id NOT NULL on all
+new POP tables following the services/requests pattern, and add staff
+household listing + POP reporting endpoints (none exist today).
+
+--------------------------------------------------------------------------------
+SECTION 1 -- FILES INSPECTED
+--------------------------------------------------------------------------------
+Backend (structure):
+  backend/app/main.py                  FastAPI app factory; startup create_all
+  backend/app/db/session.py            engine/SessionLocal/Base/get_db (21 lines)
+  backend/app/core/config.py           pydantic settings; DATABASE_URL default
+                                       sqlite:///./mizanify.db (60 lines)
+  backend/app/core/security.py         bcrypt + JWT access/refresh (51 lines)
+  backend/app/core/dependencies.py     get_current_user, require_roles,
+                                       require_org_access (81 lines)
+  backend/app/models/__init__.py       ALL SQLAlchemy models, single file (545 lines)
+  backend/app/schemas/__init__.py      All pydantic schemas, single file (741 lines)
+  backend/app/api/v1/routes.py         ALL API routes, single file (1544 lines)
+  backend/app/services/auth_service.py Auth/User/Organization services
+  backend/app/services/request_service.py AssistanceRequestService (580 lines)
+  backend/app/services/assessment_service.py AssessmentService
+  backend/app/services/ai_service.py   AI analysis (out of POP scope)
+  backend/app/agent/tools.py, tool_registry.py  Agent tools (tenant checks noted)
+  backend/app/data/emergency_services.py        Static catalogue data
+  backend/requirements.txt             fastapi 0.115.0, sqlalchemy 2.0.36,
+                                       alembic 1.13.2, pydantic 2.14.1, pytest 8.3.3
+  backend/alembic.ini, backend/alembic/env.py
+  backend/alembic/versions/c7a241df8a53_initial_migration.py   (empty/no-op)
+  backend/alembic/versions/b2c3d4e5f6a7_household_profiles.py  (households table)
+  backend/alembic/versions/c3d4e5f6a7b8_service_catalogue.py
+  backend/alembic/versions/d4e5f6a7b8c9_case_assignment_history.py
+  backend/alembic/versions/e5f6a7b8c9d0_needs_assessments.py
+  backend/alembic/versions/f6a7b8c9d0e1_idempotency_key.py
+  backend/alembic/versions/a1b2c3d4e5f6_conversations.py
+  backend/alembic/versions/b2c3d4e5f6a8_agent_approvals.py
+  backend/.env.example                 keys only (no secrets read from .env)
+
+Frontend:
+  frontend/src/App.tsx                 Route table (beneficiary / worker /
+                                       admin / agent; NO population routes)
+  frontend/src/pages/beneficiary/Household.tsx  (290 lines) own-household form
+  frontend/src/pages/beneficiary/Family.tsx     (325 lines) named members CRUD
+  frontend/src/pages/beneficiary/Profile.tsx, Dashboard.tsx, Services.tsx,
+    ServiceDetail.tsx, NewRequest.tsx, MyRequests.tsx, RequestDetail.tsx,
+    Notifications.tsx
+  frontend/src/pages/caseworker/{Dashboard,Cases,CaseDetail,Search,
+    Assessments,AssessmentDetail}.tsx
+  frontend/src/pages/orgadmin/{Dashboard,Users,Services,Settings}.tsx
+  frontend/src/pages/{LoginPage,AgentChat}.tsx
+  frontend/src/services/api.ts         ApiService; household methods at lines
+                                       275-310 (getMyHousehold, getHousehold,
+                                       updateHousehold, list/create/update/
+                                       deactivateHouseholdMember)
+  frontend/src/types/index.ts          TS Household / FamilyMember interfaces
+  frontend/src/contexts/{AuthContext,LanguageContext}.tsx
+  frontend/src/components/ui/*, components/layout/Layout.tsx, ApprovalCard.tsx
+  frontend/package.json                (inventory only)
+
+Tests:
+  backend/tests/conftest.py            Isolated temp-SQLite harness (146 lines)
+  backend/tests/test_households.py     13 tests (household/member focused)
+  backend/tests/test_cases.py (20), test_assessments.py (26), test_services.py
+    (14), test_agent_retry.py (6), test_e2e_integration.py (5),
+    test_emergency_services.py (5)  -- function counts by grep
+  backend/test_*.py                    ~16 root-level harnesses (approval,
+                                       auth isolation, permissions, supervisor
+                                       cross-tenant, etc.); several have their
+                                       own *_*.db files -- NOT run in this audit
+  backend/create_test_data.py, seed_manual_test.py, run_manual_backend.ps1
+                                       (inventory only; not executed)
+
+Project-root reports (inventory only): MT-*/MULTI_TENANT*/PRODUCTION_HARDENING
+reports and MANUAL_TEST_ENVIRONMENT_GUIDE.txt were listed; not relied upon for
+schema facts (this audit reads code directly).
+
+NOT inspected by design (safety boundary): contents of backend/mizanify.db
+(production) and backend/manual_test.db (shared manual test) were never opened
+with SQLite. Only file metadata + SHA256 hash (read-only stream) were taken.
+
+--------------------------------------------------------------------------------
+SECTION 2 -- EXISTING MODELS AND RELATIONSHIPS (backend/app/models/__init__.py)
+--------------------------------------------------------------------------------
+23 tables total. Enums: UserRole (beneficiary, case_worker, supervisor,
+org_admin, platform_admin), RequestStatus (draft, submitted,
+under_verification, additional_info_required, under_human_review,
+in_follow_up, closed, cancelled).
+
+Tenant root:
+  Organization(id, name UNIQUE, name_en, code UNIQUE, description, is_active,
+    created_at, updated_at)
+    -> users, services, assistance_requests (relationships declared)
+
+Identity / beneficiary:
+  User(id, email UNIQUE, hashed_password, full_name, full_name_en, phone,
+    national_id UNIQUE nullable, date_of_birth, gender,
+    role Enum(UserRole) NOT NULL default beneficiary,
+    organization_id FK organizations.id NULLABLE index,
+    is_active, is_verified, last_login, failed_login_attempts, locked_until,
+    created_at, updated_at; index ix_users_org_role)
+    -> organization; beneficiary_profile (1:1 uselist=False);
+       household (1:1 via Household.primary_beneficiary_id, uselist=False);
+       family_members (1:N!); assistance_requests (as beneficiary);
+       case_notes, status_history, notifications, audit_events
+  BeneficiaryProfile(id, user_id FK UNIQUE, address Text, city, district,
+    postal_code, household_size Int default 1 NOT NULL, monthly_income,
+    income_source, housing_type, has_disability, disability_details,
+    medical_conditions, special_circumstances, consent_given, consent_date,
+    timestamps) -> user. NOTE: no organization_id, no location FK.
+  ConsentRecord(id, user_id, consent_type, consent_text[_en], is_given,
+    given_at, withdrawn_at, version, ip, user_agent; UNIQUE(user_id,type,ver))
+
+Household cluster (the POP-001 centre; see detailed table in Section 3):
+  Household(id, household_reference String50 UNIQUE NOT NULL,
+    primary_beneficiary_id FK users.id NOT NULL UNIQUE index,
+    organization_id FK organizations.id NULLABLE index, contact_phone,
+    contact_email, address Text, city String100, district String100,
+    household_size Int NULLABLE, housing_type, housing_status,
+    living_conditions Text, information_status String20 default
+    'not_provided', record_status String20 default 'active' index,
+    timestamps; index ix_households_org_status)
+    -> primary_beneficiary (User), organization, members (FamilyMember 1:N)
+  FamilyMember(id, user_id FK users.id NOT NULL index, household_id FK
+    households.id NULLABLE index, full_name NOT NULL, full_name_en,
+    family_relationship String50 NOT NULL, date_of_birth, gender,
+    national_id nullable (NOT unique), has_disability, disability_details,
+    medical_conditions, is_dependent default True, member_status String20
+    default 'active' index, support_needs, notes, timestamps)
+    -> user (owner beneficiary), household (nullable!)
+    NOTE: no organization_id column; every member row's user_id is the
+    household head's User id in the /households/{id}/members flows.
+
+Services / assistance (existing aid-adjacent concepts):
+  Service(id, organization_id FK NOT NULL index, service_code UNIQUE nullable,
+    name[_en], description[_en], category String100 NOT NULL index,
+    department, coverage_area String255 free text, eligibility_criteria,
+    required_documents, published_conditions, contact_info, internal_notes,
+    max_amount, duration_days, status default 'draft', availability default
+    'unknown', is_active default False, requires_approval default True,
+    created_by FK users.id, timestamps; index ix_services_org_status)
+    -> organization, assistance_requests, requirements (ServiceRequirement)
+  ServiceCategory(id, name UNIQUE, name_en, is_active, created_at)
+    Global catalogue (intentionally NOT org-scoped).
+  ServiceRequirement(id, service_id FK, title[_en], description[_en],
+    instructions, requirement_type default 'document', is_required,
+    display_order, is_active, timestamps)
+  AssistanceRequest(id, request_number UNIQUE, idempotency_key index,
+    beneficiary_id FK users.id NOT NULL, service_id FK NOT NULL,
+    organization_id FK NOT NULL, assigned_worker_id FK nullable,
+    status Enum(RequestStatus), priority, need_description[_en],
+    additional_info, ai_* fields, submitted/reviewed/closed_at, timestamps;
+    UNIQUE(beneficiary_id, idempotency_key) ix_requests_beneficiary_idempotency)
+    -> beneficiary, service, organization, assigned_worker, status_history,
+       assignment_history, case_notes, documents, additional_info_requests,
+       audit_events
+  RequestStatusHistory, CaseNote, CaseAssignmentHistory,
+  AdditionalInfoRequest, RequestDocument, Notification -- case-workflow
+  children of AssistanceRequest (history tables preserve prior values).
+
+Assessments / audit / agent:
+  NeedsAssessment(id, household_id FK nullable, request_id FK nullable,
+    organization_id FK NOT NULL, author_id FK, status, revision,
+    revision_of_id self-FK, information_sources, missing_information,
+    reviewer_comments, timestamps) -> household, request, organization,
+    author, needs (NeedRecord cascade delete-orphan), history
+    (AssessmentHistory: previous/new status, changed_by, reason)
+  NeedRecord(... member_id FK family_members.id nullable ...)
+  AuditEvent(id, user_id FK nullable, request_id FK nullable, action index,
+    resource_type String50, resource_id Int nullable, details Text,
+    ip_address, user_agent, success, error_message, timestamps;
+    indexes ix_audit_action_created, ix_audit_user_created)
+    NOTE: no organization_id column on audit_events.
+  Conversation / ConversationMessage / AgentApproval -- AI agent tables.
+
+Key structural facts for POP-001:
+  * Household <-> User is 1:1 and mandatory on the User side. There is no way
+    today to register (a) an aggregate-only household, (b) a household whose
+    head has no login account, or (c) a second household for the same head
+    (e.g. after a split where the same person remains head of both, or a
+    person heading a new household while retaining the original).
+  * FamilyMember.household_id is nullable and singular: a member has exactly
+    one current household pointer and no membership/residence history, so a
+    move, split, or transfer overwriting household_id erases where the
+    person used to live. Prevention must be by new history tables, not by
+    mutating this column alone.
+  * There is no person concept independent of User/FamilyMember. The head is
+    a User; other named members are FamilyMember rows owned (user_id) by the
+    head. POP must define counting so the head is counted exactly once.
+  * household_size exists TWICE with different nullability/defaults:
+    BeneficiaryProfile.household_size (default 1, NOT NULL) and
+    Household.household_size (nullable, free integer, frontend zod 1..50).
+    Neither is linked to the named-member count by any constraint.
+
+--------------------------------------------------------------------------------
+SECTION 3 -- EXISTING TABLES AND RELEVANT FIELDS (faithful to models file)
+--------------------------------------------------------------------------------
+Table-by-table relevance to POP-001 capabilities 1-6:
+
+  capability                     existing support                verdict
+  -------------------------------  -------------------------------  ----------------
+  1 Hybrid registration            FamilyMember = named only;      GAP: no aggregate
+                                   household_size free int;          counts, no mode
+                                   head must be a User               flag, double-count
+                                                                     risk if naively added
+  2 Location mgmt + hierarchy      city/district/address strings    GAP: no locations
+                                   (3 places: households,
+                                   beneficiary_profiles; plus
+                                   Service.coverage_area text)
+  3 Household movement             PUT /households/{id} overwrites  GAP: overwrites
+                                   city/district/address in place;   address, no history,
+                                   no dates/reason/source/operator   no overlap guard
+  4 Household separation           None. 1 head = max 1 household   GAP: unique blocks
+                                   (UNIQUE above); member can be     split; no lineage;
+                                   re-pointed only by direct DB      no membership hist.
+  5 Aid distribution               AssistanceRequest = request      GAP: no campaigns,
+                                   for a Service; no qty, no         items, quantities,
+                                   receipt, no distribution loc,     receipts, duplicate-
+                                   no household link (beneficiary     distribution guard,
+                                   User only), no location snapshot  no historical ledger
+  6 Reporting                      No population/report endpoints;  GAP: all six report
+                                   no staff household list           types must be built
+                                   endpoint at all                   on new tables
+
+Detailed relevant-field notes:
+  households.household_reference: generated in routes.py:336-339 as
+    f"HH-{year}-{count+1:06d}" from a global row count -- race-prone under
+    concurrency (two txns can compute the same value; UNIQUE then errors).
+    POP implementation should reuse the generator only with retry/sequence
+    hardening, or keep as-is for v1 and document the limitation.
+  households.information_status ('not_provided' default; frontend options
+    unknown/not_provided/not_applicable/confirmed) and record_status
+    ('active'): stringly-typed, no Enum/check constraint in DB. POP new
+    tables should prefer String + service validation to match house style,
+    but MUST add service-level checks (SQLite has no enums anyway).
+  households organization_id NULLABLE is the weakest tenant field among
+    org-scoped tables (contrast Service.organization_id NOT NULL,
+    AssistanceRequest.organization_id NOT NULL,
+    NeedsAssessment.organization_id NOT NULL,
+    Conversation.organization_id NULLABLE, AgentApproval NULLABLE).
+    Household view auth is fail-closed on NULL org for staff (403), which
+    mitigates reads, but writes/reporting must not inherit NULL-org rows
+    silently. See Section 6.
+
+--------------------------------------------------------------------------------
+SECTION 4 -- DATABASE INITIALIZATION AND MIGRATIONS
+--------------------------------------------------------------------------------
+Two mechanisms coexist (important for implementation planning):
+
+  1. Runtime create_all: backend/app/main.py:31-35 startup handler calls
+     Base.metadata.create_all(bind=engine) on every boot. New tables/columns
+     added to models APPEAR on a fresh/empty DB automatically, and
+     create_all is a no-op for existing tables otherwise (no ALTER).
+  2. Alembic: backend/alembic/env.py loads Base.metadata + settings
+     DATABASE_URL. Migration chain:
+       c7a241df8a53 initial (EMPTY upgrade/downgrade = pass!)
+       -> b2c3d4e5f6a7 household_profiles (creates households; adds
+          family_members.household_id/member_status/support_needs/notes)
+       -> c3d4e5f6a7b8 service_catalogue (services columns + categories)
+       -> d4e5f6a7b8c9 case_assignment_history
+       -> e5f6a7b8c9d0 needs_assessments
+       -> f6a7b8c9d0e1 idempotency_key (assistance_requests)
+       -> a1b2c3d4e5f6 conversations
+       -> b2c3d4e5f6a8 agent_approvals (current head)
+     Because the initial migration is empty, an Alembic-built DB from scratch
+     would NOT create organizations/users/etc.; those tables in deployed DBs
+     evidently came from create_all. Drift risk: models and migrations can
+     diverge silently. POP implementation MUST add a proper Alembic revision
+     (down_revision = b2c3d4e5f6a8) AND verify it against a synthetic DB;
+     it must NOT rely on create_all alone for existing deployments.
+
+  No migration was executed in this audit (per safety boundary). The
+  synthetic DB in Section 11 was built with Base.metadata.create_all on an
+  isolated temp file only, which is the test-harness pattern, not a migration.
+
+  DB config: settings.DATABASE_URL default "sqlite:///./mizanify.db"
+  (backend/app/core/config.py:18); session.py adds check_same_thread=False
+  for sqlite. Tests override DATABASE_URL env BEFORE app import
+  (tests/conftest.py:14) -- POP tests must follow the same pattern.
+
+--------------------------------------------------------------------------------
+SECTION 5 -- EXISTING API, SCHEMAS, SERVICES, FRONTEND (relevant surface)
+--------------------------------------------------------------------------------
+Single-file architecture: routes.py (1544 lines), schemas/__init__.py (741),
+models/__init__.py (545). Services exist for auth/requests/assessments but
+household/family endpoints are implemented directly in routes.py; there is
+no HouseholdService. POP services should follow the assessment/request
+service-class pattern (new file app/services/population_service.py proposed),
+not grow routes.py further if avoidable.
+
+Household/family endpoints today (routes.py:335-479):
+  GET  /households/me                         beneficiary only; auto-creates
+                                              household + links orphan members
+  GET  /households/{id}                       _authorize_household_view
+  PUT  /households/{id}                       _authorize_household_edit
+  GET  /households/{id}/members?include_inactive  view-auth; active default
+  POST /households/{id}/members               edit-auth; user_id=head id
+  PUT  /households/{id}/members/{member_id}   edit-auth; scoped by household
+  DELETE /households/{id}/members/{member_id} soft deactivate (member_status)
+  GET/POST/PUT/DELETE /beneficiary/family[/{id}]  legacy own-family endpoints
+                                              (beneficiary only; DELETE also
+                                              soft-deactivates; regression-tested)
+  There is NO GET /households staff list/search endpoint. HouseholdResponse
+  embeds members: List[FamilyMemberResponse]. No aggregate, location,
+  movement, split, campaign, distribution, or report schemas exist.
+
+AuthZ helpers (routes.py:342-376):
+  _get_household_or_404 (unscoped fetch, then authorize -- pattern reused
+  across services/requests), _authorize_household_view (platform_admin all;
+  beneficiary own-only via primary_beneficiary_id; case_worker/supervisor/
+  org_admin same-org only, NULL org => 403), _authorize_household_edit
+  (platform_admin all; beneficiary own; org_admin same-org; case_worker and
+  supervisor DENIED edit). This asymmetry (staff read, beneficiary/org_admin
+  write) drives the permission matrix in Section 9.
+
+Services layer patterns to copy:
+  request_service.py: org check service.organization_id !=
+  beneficiary.organization_id => ValueError (lines 45-46); idempotency check-
+  then-insert + IntegrityError catch + unique index (lines 32-76);
+  _can_access_request + DRAFT hidden from staff (lines 83-101).
+  assessment_service.py + auth_service.py: per-service _log_audit helpers.
+  Household routes currently do NOT audit-log mutations (gap, Section 6).
+
+Frontend today:
+  Beneficiary routes: /dashboard /profile /household /family /services
+  /services/:id /requests/new /requests /requests/:id /notifications.
+  Worker: /worker/dashboard /worker/cases /worker/cases/:id /worker/search.
+  Shared staff: /assessments[/:id]. Org admin: /admin/dashboard /admin/users
+  /admin/services /admin/settings. Agent: /agent. NO staff household,
+  location, distribution, or reporting pages. Household.tsx displays
+  district+city as "Location" text and household_size ?? activeMembers.length
+  as composition (lines 210-221) -- exactly the ambiguity POP must resolve
+  visibly (named vs aggregate breakdown). Family.tsx is named-members only.
+  api.ts household methods mirror the 7 endpoints above; types mirror models.
+
+--------------------------------------------------------------------------------
+SECTION 6 -- SECURITY AND TENANT-ISOLATION FINDINGS
+--------------------------------------------------------------------------------
+S-1 STRONG patterns to reuse verbatim:
+  * organization_id NOT NULL + FK + (org,status) composite index on
+    Service, AssistanceRequest, NeedsAssessment. Copy for every POP table.
+  * _authorize_* fail-closed checks (NULL org => 403 for staff; cross-org
+    => 403 not 404 -- note: returns 403 after 404 fetch; existence is leaked
+    by design in current pattern, consistent across modules).
+  * require_roles(...) dependency (dependencies.py:45-53) + inactive-user
+    block in get_current_user (401 bad token, 403 inactive).
+  * Idempotency: unique (beneficiary_id, idempotency_key) + service catch.
+    Copy for distributions (org, campaign, receipt/idempotency key).
+  * Soft-delete/preserve-history: users deactivate, members member_status,
+    services suspend/archive, requirements deactivate. POP must use
+    void/close, never DELETE, for movements/distributions/memberships.
+
+S-2 FINDINGS / GAPS (POP must fix, not inherit):
+  (a) Household.organization_id NULLABLE (models:142) and
+      HouseholdCreate.organization_id Optional (schemas:195). Rows with NULL
+      org are invisible to all staff (fail-closed reads) but would corrupt
+      org-scoped population counts if counted. POP: backfill audit required
+      before any NOT NULL migration; new code must never accept client-
+      supplied organization_id differing from caller's org (current
+      /households/me correctly derives it from the user; /services create
+      explicitly rejects org_admin cross-org org_id at routes.py:536).
+  (b) FamilyMember has NO organization_id. Isolation is only via
+      household.organization_id / head user. Any POP query joining members
+      MUST join through households and filter org; never trust member.user_id
+      org alone (a member row's user is the head, by construction).
+  (c) Household/family mutations are NOT audit-logged. _log_audit exists
+      (routes.py:483) and is used for services (create/update/publish/
+      suspend/archive/requirements), auth (login/logout via inline
+      AuditEvent routes.py:67-101; user/org via auth_service), requests and
+      assessments via their services, and agent execution (routes.py:1517).
+      Gap is specific to beneficiary profile/family + household/member
+      writes. POP movement/split/distribution writes MUST audit-log with
+      resource_type household/location/distribution (AuditEvent.
+      resource_type String50 + nullable resource_id already fits;
+      organization_id does not exist on audit_events -- recommend adding
+      nullable organization_id in the POP migration for tenant audit queries,
+      defaulting from the actor/resource org, backfilled NULL-tolerant).
+  (d) Reference-number generation by COUNT(*)+1 (household routes.py:336,
+      requests request_service.py:23) is not concurrency-safe. Low risk at
+      current scale; POP campaign/receipt references should add retry-on-
+      IntegrityError or accept the documented limitation. Do NOT silently
+      copy without noting it.
+  (e) BeneficiaryProfile duplicates household address/size fields with no
+      sync constraint. POP location work must treat households as the
+      population source of truth and profile address as legacy contact
+      text; do not build location reporting on beneficiary_profiles.
+  (f) GET /beneficiaries (routes.py:788) and staff search exist for Users,
+      but staff cannot list households -- POP reporting must not be built by
+      scraping /users. A scoped GET /households list is required (Section 10).
+  (g) JWT: HS256, access 60 min, refresh 7 days, sub=user_id, type claim
+      checked in get_current_user; SECRET_KEY min 32 chars enforced with
+      random-dev fallback warning (config.py:51-57). No change needed for POP.
+  (h) CaseWorker/Supervisor are read-only for households today. Recording
+      movements/distributions in the field is typically caseworker work;
+      Section 9 proposes a deliberate matrix change (write movements +
+      distributions, still no household-profile edit, no location master
+      data) that requires explicit approval -- it is NOT assumed.
+
+--------------------------------------------------------------------------------
+SECTION 7 -- REUSE-VERSUS-NEW-TABLE MAPPING
+--------------------------------------------------------------------------------
+REUSE AS-IS (no change):
+  organizations, users, service_categories (global), consent_records,
+  notifications, conversations/agent tables (untouched), request workflow
+  tables (status history, notes, documents, assignment history).
+
+REUSE + EXTEND (additive columns only; no renames/drops of existing columns):
+  households        + origin_household_id FK self (nullable; NULL = original),
+                    + current_location_id FK locations.id (nullable cache of
+                      the open location period; source of truth remains the
+                      period table), primary_beneficiary_id -> NULLABLE and
+                      UNIQUE dropped (see justification below),
+                    organization_id -> NOT NULL after backfill audit,
+                    household_size kept but DEPRECATED as a stored claim;
+                    computed size is authoritative (Section 8 rule C-1).
+  family_members    + (no org column -- isolation via household, by design)
+                    household_id remains the CURRENT membership cache;
+                    history lives in household_membership_history.
+                    No new columns strictly required for v1; optional
+                    member_reference for distribution receipts is deferred.
+  services          reused OPTIONALLY as distribution-item catalogue link
+                    (distribution_items.service_id nullable FK). Services
+                    themselves are NOT repurposed into campaigns.
+  assistance_requests  no change; optional nullable link FROM
+                    aid_distributions.assistance_request_id (traceability).
+  audit_events      + organization_id FK nullable (tenant audit filtering);
+                    resource_type values extended by convention only.
+
+NEW TABLES (8) -- each justified as the minimum for its capability:
+  locations                  cap.2 hierarchy + org scoping
+  household_location_periods cap.2/3 current+historical residence, overlap-safe
+  household_demographic_counts cap.1/6 aggregate-only & mixed counting
+  household_membership_history cap.4/6 split/transfer history, point-in-time pop
+  household_split_events     cap.4 lineage event (parent->child, reason, operator)
+  distribution_campaigns     cap.5 campaign lifecycle
+  distribution_items         cap.5 items + planned quantities per campaign
+  aid_distributions          cap.5/6 received/not-received ledger (append-only)
+
+EXPLICITLY NOT PROPOSED (avoid duplicate structures):
+  * No new "persons"/"beneficiaries" table -- FamilyMember + head User remain
+    the named-person representations (brief forbids duplicates).
+  * No separate "addresses" table -- locations + legacy free-text address
+    fields coexist; free text stays as detail (plot/block) only.
+  * No aggregate "ghost" FamilyMember rows -- counting unnamed people as
+    rows would recreate the double-count problem and pollute member lists.
+  * No denormalized population counters table for v1 -- reports compute from
+    periods/counts; add rollups only if query volume demands it.
+
+Household head decision (requires approval; blocks aggregate-only + split):
+  Option A (RECOMMENDED): primary_beneficiary_id becomes NULLABLE, UNIQUE
+  dropped, indexed. Aggregate-only household => NULL head + demographic
+  counts only. Named/mixed => head User set. Split child may keep same head
+  User or a member promoted to head without violating a unique constraint.
+  Counting rule C-1 (Section 8) credits the head as exactly 1 named person.
+  Option B: keep UNIQUE, require a synthetic User per aggregate household.
+  REJECTED: fabricates login identities, pollutes user counts/search, and
+  still blocks same-head splits.
+  Option C: new household_heads table. REJECTED for v1: duplicate structure,
+  migration cost, zero benefit over Option A.
+
+--------------------------------------------------------------------------------
+SECTION 8 -- PROPOSED FIELD-LEVEL SCHEMA (for approval; NOT implemented)
+--------------------------------------------------------------------------------
+Conventions copied from codebase: Integer PK id; FK Integer indexed;
+String(n) + service validation; DateTime default=datetime.utcnow;
+created_at/updated_at on mutable masters; history/event tables are
+insert-only (no updated_at needed, none proposed); every POP table carries
+organization_id Integer FK organizations.id NOT NULL index (except
+household_membership_history / demographic counts which carry it too for
+query isolation -- denormalized from household at write time, validated
+equal, never client-supplied).
+
+-- locations (cap.2) ------------------------------------------------------
+  id PK | organization_id FK NOT NULL idx
+  parent_id FK locations.id NULLABLE idx (NULL=root; same-org enforced svc)
+  location_type String30 NOT NULL  -- camp|settlement|locality|district|
+                                      governorate|zone|other (service-checked;
+                                      free String to match house style, or Enum
+                                      if reviewers prefer -- decide at approval)
+  name String255 NOT NULL | name_en String255 NULL
+  code String50 NOT NULL           -- org-local stable code
+  description Text NULL | is_active Boolean default True NOT NULL
+  created_by FK users.id NULLABLE | created_at/updated_at NOT NULL
+  UNIQUE(organization_id, code); INDEX(organization_id,parent_id);
+  INDEX(organization_id,location_type). Inactive != deleted: households
+  keep historical periods pointing at inactive locations.
+
+-- household_location_periods (cap.2/3; movement history) ------------------
+  id PK | organization_id FK NOT NULL idx
+  household_id FK households.id NOT NULL idx
+  location_id FK locations.id NOT NULL idx
+  effective_from DateTime NOT NULL | effective_to DateTime NULL (=open/current)
+  reason String100 NULL (relocation|evacuation|return|split|initial|transfer|other)
+  source String50 NULL (registration|field_report|beneficiary_report|import|other)
+  source_detail Text NULL | recorded_by FK users.id NOT NULL
+  created_at NOT NULL (record time; distinct from effective_from)
+  CHECK(effective_to IS NULL OR effective_to > effective_from)
+  INDEX(household_id, effective_from); INDEX(location_id, effective_from);
+  INDEX(organization_id, location_id).
+  OVERLAP RULE (service, single transaction): for a household, new period
+  must satisfy start >= max(existing effective_to) and any open period is
+  closed with effective_to = new.effective_from in the same transaction;
+  reject (409) if new.effective_from < latest effective_to. Adjacent
+  (start == prior end) allowed. SQLite partial unique index on
+  (household_id) WHERE effective_to IS NULL is possible via raw DDL in the
+  migration as defence-in-depth -- recommend including it.
+  households.current_location_id updated in same transaction (cache).
+
+-- household_demographic_counts (cap.1 aggregate-only; insert-only periods)
+  id PK | organization_id FK NOT NULL idx
+  household_id FK households.id NOT NULL idx
+  age_group String30 NOT NULL  -- 0-4|5-11|12-17|18-24|25-59|60+|unknown
+                                -- (exact bands = approval decision; must
+                                --  match reporting bands in Section 10)
+  sex String20 NOT NULL        -- female|male|unknown (household aggregate
+                                --  often cannot know more; do not force)
+  count Integer NOT NULL       -- CHECK(count >= 0); zero rows allowed as
+                                --  explicit close-out, prefer close period
+  effective_from DateTime NOT NULL | effective_to DateTime NULL
+  recorded_by FK users.id NOT NULL | source String50 NULL | created_at NOT NULL
+  INDEX(household_id, age_group, sex); INDEX(organization_id, household_id).
+  Same adjacency/overlap service rule per (household, age_group, sex) key:
+  changing a count closes the old row and opens a new one; history retained.
+
+COUNTING RULE C-1 (prevents double counting; normative for implementation):
+  Named persons at date D for household H =
+    (1 if H.primary_beneficiary_id IS NOT NULL else 0)         [the head]
+    + count(member: CURRENT membership period covering D, member_status
+            effectively active at D per membership history)
+  Aggregate persons at D = sum(count) over demographic rows covering D.
+  TOTAL(H,D) = Named(H,D) + Aggregate(H,D).   -- exactly, never household_size
+  * household_size (stored) is legacy/display only; if present and != TOTAL
+    it must never feed reports. Frontend Household.tsx:212 fallback
+    (household_size ?? members.length) must be replaced by the API-computed
+    breakdown {named, aggregate, total}.
+  * Naming an aggregate person = create/reactivate FamilyMember + reduce
+    the matching demographic bucket in the same transaction (count-1,
+    closing/reopening the bucket row). Total unchanged. (Validated in
+    synthetic test P3, Section 11.)
+  * Head demotion/removal (head leaves/dies) is a membership event: head
+    unnamed-person conversion must decrement named by closing head tenure
+    in membership history -- implementation detail: represent head tenure
+    as a membership_history row with family_member_id NULL + head_user_id
+    set, OR simpler v1 rule: head changes only via split/transfer events
+    that close/open membership rows for the departing head as a synthetic
+    step. FLAG: head-tenure modelling is the subtlest design point; the
+    membership table below carries both member_id and head_user_id columns
+    (exactly one NOT NULL) to cover it cleanly.
+
+-- household_membership_history (cap.4/6) ----------------------------------
+  id PK | organization_id FK NOT NULL idx
+  household_id FK households.id NOT NULL idx
+  family_member_id FK family_members.id NULLABLE idx
+  head_user_id FK users.id NULLABLE idx
+  CHECK((family_member_id IS NOT NULL) != (head_user_id IS NOT NULL))
+  effective_from DateTime NOT NULL | effective_to DateTime NULL
+  reason String100 NULL (joined|left|split_out|split_in|transfer|death|other)
+  source String50 NULL | recorded_by FK users.id NOT NULL | created_at NOT NULL
+  INDEX(household_id, effective_from); INDEX(family_member_id, effective_from).
+  family_members.household_id = household of the OPEN membership row (cache,
+  updated transactionally). Backfill: one open row per current member/head.
+
+-- household_split_events (cap.4) ------------------------------------------
+  id PK | organization_id FK NOT NULL idx
+  parent_household_id FK households.id NOT NULL idx
+  child_household_id FK households.id NOT NULL idx UNIQUE (one origin event)
+  effective_at DateTime NOT NULL
+  reason String100 NULL | source String50 NULL | notes Text NULL
+  operator_id FK users.id NOT NULL | created_at NOT NULL
+  CHECK(parent != child). Child.households.origin_household_id =
+  parent id (denormalized convenience FK; event row is the audit record).
+  Split transaction: create child household (+head rule), close moved
+  members' parent memberships, open child memberships, adjust parent+child
+  demographic buckets if aggregate persons split (counts are numbers --
+  split requires explicit per-bucket allocation numbers, default: child
+  aggregate = operator-entered, parent reduced by same amounts, validated
+  non-negative), open child location period (default = parent current loc
+  unless a different destination is given), audit-log. Original household
+  and its history are NEVER edited except closing periods.
+
+-- distribution_campaigns (cap.5) ------------------------------------------
+  id PK | organization_id FK NOT NULL idx
+  name String255 NOT NULL | name_en NULL | code String50 NOT NULL
+  location_id FK locations.id NULLABLE idx (default distribution site;
+    per-distribution location snapshot still required -- site may vary)
+  starts_at/ends_at DateTime NULL (NULL end = open-ended; service-checked
+    ends >= starts when both present)
+  status String20 default 'draft' NOT NULL idx -- draft|active|closed
+  description Text NULL | created_by FK users.id NULLABLE | timestamps
+  UNIQUE(organization_id, code); INDEX(organization_id, status).
+
+-- distribution_items (cap.5) ----------------------------------------------
+  id PK | organization_id FK NOT NULL idx (denorm. from campaign, validated)
+  campaign_id FK distribution_campaigns.id NOT NULL idx
+  service_id FK services.id NULLABLE idx (catalogue link; cross-org reject)
+  item_name String255 NOT NULL | unit String50 NOT NULL (household|person|kg|...)
+  planned_quantity Integer NULL CHECK(>=0) | notes Text NULL | timestamps
+  INDEX(campaign_id). Campaign closed => items immutable (service rule).
+
+-- aid_distributions (cap.5 ledger; append-only, voidable not deletable) ----
+  id PK | organization_id FK NOT NULL idx
+  campaign_id FK NOT NULL idx | item_id FK NOT NULL idx
+  household_id FK households.id NULLABLE idx
+  family_member_id FK family_members.id NULLABLE idx
+  CHECK((household_id IS NOT NULL) != (family_member_id IS NOT NULL))
+    -- exactly one recipient: whole household OR one named person.
+    -- Aggregate-only households receive at household level (member NULL).
+  assistance_request_id FK nullable idx (optional traceability link)
+  location_id FK locations.id NOT NULL idx  -- where it happened
+  location_name_snapshot String255 NOT NULL -- frozen at distribution time
+  location_period_id FK household_location_periods.id NULLABLE idx
+    -- the household's residence period covering distributed_at; NULL only
+    -- for member-recipient distributions where household period n/a, or
+    -- when household had no open period (service warns, still snapshots loc)
+  quantity Integer NOT NULL CHECK(quantity > 0)
+  distributed_at DateTime NOT NULL idx | distributed_by FK users.id NOT NULL
+  receipt_reference String100 NULL | idempotency_key String64 NOT NULL idx
+  status String20 default 'recorded' NOT NULL -- recorded|voided
+  void_reason Text NULL | voided_by FK users.id NULLABLE
+  notes Text NULL | created_at NOT NULL
+  UNIQUE(organization_id, campaign_id, item_id, idempotency_key)
+  UNIQUE(organization_id, receipt_reference) WHERE receipt_reference NOT NULL
+    (partial index via migration DDL; SQLite supports partial indexes)
+  INDEX(household_id, distributed_at); INDEX(family_member_id, distributed_at);
+  INDEX(organization_id, campaign_id, distributed_at).
+  DUPLICATE RULE: repeat submit with same idempotency_key returns the
+  existing row (request_service pattern); same household+item+campaign with
+  a NEW key is allowed only if campaign policy permits multiple rounds --
+  v1 recommendation: allow, but surface a 409 warning list in UI/report
+  "possible duplicate" (same hh/item/campaign within starts/ends window)
+  rather than a hard DB block, because legitimate multi-round aid exists.
+  Hard block applies to idempotency-key/receipt duplicates only.
+
+Extensions summary (migration adds):
+  households: origin_household_id FK households.id NULLABLE,
+              current_location_id FK locations.id NULLABLE,
+              primary_beneficiary_id DROP UNIQUE + NULLABLE,
+              organization_id SET NOT NULL (after backfill audit),
+              household_size REMAINS (deprecated semantics, no drop).
+  audit_events: organization_id FK organizations.id NULLABLE.
+  Indices as listed per table. No existing column is renamed or dropped.
+
+--------------------------------------------------------------------------------
+SECTION 9 -- ORGANIZATION ISOLATION RULES + PERMISSION MATRIX
+--------------------------------------------------------------------------------
+Isolation rules (normative; follow services/requests precedent):
+  I-1 Every POP row belongs to exactly one organization; server derives org
+      from the authenticated user (platform_admin must pass explicit org
+      scope or ?organization_id= and is the only cross-org reader).
+  I-2 Client-supplied organization_id is NEVER trusted: org_admin submitting
+      another org => 403 (services precedent routes.py:536); staff list
+      queries forced to caller org (requests/users precedent).
+  I-3 Cross-org FKs rejected at service layer: location.parent same org;
+      household org == location org == period org; campaign/item/service/
+      household/location/member all same org in a distribution; membership
+      household org == member-owner org (member.owner = head user; validate
+      via household join per finding S-2b). DB FKs alone cannot express
+      same-org -- service transaction checks are mandatory + tests.
+  I-4 Beneficiary sees only own household subtree (own movements, own
+      distributions, own aggregate counts read-only). Cross-household => 403.
+  I-5 Reports are org-scoped queries; platform_admin reports require
+      explicit org selection and audit-log the export/view (recommendation).
+  I-6 Deactivating a location/user/household never deletes history rows;
+      voided distributions remain visible to entitled roles with void meta.
+
+Permission matrix (existing roles only; [E] existing behaviour evidenced in
+code/tests 13/13, [P] proposed -- requires approval):
+  Capability                         Beneficiary CaseWkr Supvsr OrgAdm PlatAdm
+  View own household + members       own [E]     --        --       --      --
+  Edit own household profile         own [E]     no [E]    no [E]   sameOrg[E] all[E]
+  View household (staff)             --          sameOrg[E] sameOrg[E] sameOrg[E] all[E]
+  List/search households (staff)     --          sameOrg[P] sameOrg[P] sameOrg[P] all[P]
+  Create household (named/mixed/agg) --          no[P]     no[P]    sameOrg[P] all[P]
+  Edit demographic (aggregate) counts --         no[P]     no[P]    sameOrg[P] all[P]
+  Record household movement          request? [P: no, read-only own history]
+                                     caseWkr[P] sup[P] orgAdm[P] plat[P]
+  Split household / transfer member  --          no[P]     approve?[P] sameOrg[P] all[P]
+    (recommendation: supervisor approval step = split event requires
+     supervisor or org_admin operator; case_worker may PREPARE, not commit.
+     If approval workflow is out of v1 scope, operator = sup/org_admin only.)
+  Locations: create/edit/deactivate  --          no[P]     no[P]    sameOrg[P] all[P]
+    Locations: view/tree             --(own loc only in hh view [P])
+                                     sameOrg[P] sameOrg[P] sameOrg[P] all[P]
+  Campaigns/items: create/edit/close --          no[P->view] no[P]   sameOrg[P] all[P]
+  Record distribution                view own [P] caseWkr[P] sup[P] orgAdm[P] plat[P]
+  Void distribution                  --          no[P]     sup[P]   sameOrg[P] all[P]
+  Population/distribution reports    --          sameOrg[P] sameOrg[P] sameOrg[P] all(org-scoped)[P][]
+  Audit log view                     --          no        sup? [P] sameOrg[P] all[P]
+    (no audit-read endpoint exists today; reports access logging [P])
+
+--------------------------------------------------------------------------------
+SECTION 10 -- API ENDPOINT PLAN + FRONTEND PLAN (proposed; not built)
+--------------------------------------------------------------------------------
+API (prefix /api/v1, PaginatedResponse reuse, service class
+app/services/population_service.py; all writes audit-logged + transactional):
+  Locations:
+    POST   /locations                         org_admin/platform (201)
+    GET    /locations?parent_id=&type=&active=  staff same-org; platform ?org=
+    GET    /locations/tree?organization_id=   nested hierarchy (staff)
+    GET    /locations/{id}                    staff same-org
+    PUT    /locations/{id}                    org_admin/platform
+    POST   /locations/{id}/deactivate         org_admin/platform (soft)
+  Households (staff list is NEW -- currently missing):
+    GET    /households?organization_id=&location_id=&status=&search=&page=
+                                              staff roles per matrix
+    POST   /households                        named|aggregate|mixed create
+                                              (head optional per Option A;
+                                              initial location period +
+                                              demographic rows atomic)
+    GET    /households/{id}                   EXTEND response: + breakdown
+                                              {head_named, members_named,
+                                              aggregate, total}, current
+                                              location, origin_household_id
+    PUT    /households/{id}                   existing semantics (profile
+                                              fields only; NOT location --
+                                              location changes via movements)
+  Memberships / members:
+    POST   /households/{id}/members           EXISTING (extend: opens
+                                              membership_history row; if body
+                                              flags converts_aggregate, also
+                                              decrement matching bucket --
+                                              bucket keys required in payload)
+    PUT/DELETE /households/{id}/members/{mid} EXISTING (DELETE = close
+                                              membership + member_status)
+    POST   /households/{id}/members/{mid}/transfer  {to_household_id? or
+                                              new_household {...}, effective_at,
+                                              reason, destination_location_id?}
+                                              (split-lite for one member)
+  Aggregate counts:
+    GET    /households/{id}/aggregate-counts?as_of=
+    PUT    /households/{id}/aggregate-counts  full bucket replacement =
+                                              close open rows + open new rows
+                                              (org_admin; supervisor-as-operator
+                                              only if matrix approved [P])
+  Movements:
+    GET    /households/{id}/movements         history (beneficiary own [P])
+    POST   /households/{id}/movements         {location_id, effective_at,
+                                              reason, source, source_detail}
+                                              -> closes open period, opens new,
+                                              updates current_location_id (409
+                                              on overlap / cross-org / inactive)
+  Split:
+    POST   /households/{id}/split             {new_head_member_id? (or NULL
+                                              for aggregate child), member_ids[],
+                                              aggregate_allocations[{age_group,
+                                              sex, count}], destination_
+                                              location_id?, effective_at,
+                                              reason, source} -> child + event
+  Distributions:
+    POST   /distribution-campaigns            org_admin/platform
+    GET    /distribution-campaigns?status=    staff same-org
+    PUT    /distribution-campaigns/{id}       org_admin/platform (not if closed)
+    POST   /distribution-campaigns/{id}/close org_admin/platform
+    POST   /distribution-campaigns/{id}/items org_admin/platform
+    GET    /distribution-campaigns/{id}/items staff
+    POST   /distributions                     {campaign_id, item_id,
+                                              household_id XOR family_member_id,
+                                              location_id, quantity,
+                                              distributed_at, receipt_reference?,
+                                              idempotency_key, assistance_request_id?}
+                                              -> snapshots location + resolves
+                                              location_period_id; duplicate key
+                                              returns existing (200 replay),
+                                              voided/closed campaign => 409
+    GET    /distributions?campaign_id=&household_id=&location_id=&from=&to=
+    POST   /distributions/{id}/void           {void_reason} sup/org_admin/platform
+    GET    /households/{id}/distributions     timeline incl. historical loc
+  Reports:
+    GET    /reports/population/current?location_id=&organization_id=
+                                              households, named, aggregate,
+                                              total by location (descendants
+                                              rolled up unless ?leaf_only=1)
+    GET    /reports/population/historical?as_of=&location_id=
+                                              point-in-time via periods +
+                                              memberships + counts covering as_of
+    GET    /reports/population/household-sizes?location_id=
+                                              distribution of TOTAL sizes
+                                              (1,2,3,4,5,6+ buckets)
+    GET    /reports/population/age-groups?location_id=&as_of=
+                                              named (from DOB at as_of:
+                                              known/unknown) + aggregate buckets
+    GET    /reports/population/named-vs-aggregate?location_id=&as_of=
+    GET    /reports/distributions/coverage?campaign_id=
+                                              received vs not-received households
+                                              (denominator = households resident
+                                              in campaign scope at distribution
+                                              window; define scope = location
+                                              subtree at distribution date [P])
+  Errors: 403 cross-org/role, 404 missing (after scoping, follow codebase
+  fetch-then-authorize), 409 overlap/duplicate/closed-campaign (NEW explicit
+  use; codebase currently uses 400/403 mostly -- 409 is a proposal).
+
+Frontend (React/Vite/Tailwind/react-query/zod per existing pages; routes in
+App.tsx ProtectedRoute groups; i18n via LanguageContext):
+  NEW staff pages (org_admin/supervisor/case_worker per matrix):
+    pages/population/ embody under existing Layout groups:
+    - LocationsPage          (/admin/locations org_admin; read tree for staff)
+      tree table (type badges camp/settlement/locality...), create/edit modal,
+      deactivate (no delete), population rollup column.
+    - HouseholdsPage         (/population/households staff list: search,
+      location filter (LocationPicker), mode badges Named/Aggregate/Mixed,
+      size breakdown named+aggregate=total, status) -- fills today's gap.
+    - HouseholdDetailPage    (/population/households/:id) tabs: Overview
+      (breakdown bar, current location, lineage link to origin), Members
+      (reuse Family card patterns + transfer action), Aggregate counts
+      (age x sex grid editor), Movements (timeline: from->to, dates, reason,
+      source, operator -- read for case_worker, record button per matrix),
+      Distributions (timeline with location-at-time), Split (wizard).
+    - NewHouseholdPage       (/population/households/new) hybrid wizard:
+      mode select -> head (existing beneficiary search OR none) -> named
+      members -> aggregate grid -> initial location + date. Live TOTAL
+      preview with "named + aggregate = total" and inline double-count guard.
+    - CampaignsPage          (/population/campaigns) list/detail, items with
+      planned quantities, close action.
+    - RecordDistributionPage (/population/campaigns/:id/distribute) recipient
+      picker (household XOR member), location snapshot preview ("Household
+      currently recorded at X since DATE" from open period), quantity,
+      receipt ref, idempotency-safe submit (disable-on-pending + replay msg).
+    - ReportsPage            (/population/reports) cards: Current by location
+      (tree table + bar), Historical (as_of date picker + compare), Household
+      sizes histogram, Age groups (named vs aggregate stacked), Named vs
+      Aggregate split, Aid coverage (received / not received per campaign,
+      drill to household list). All org-scoped; export CSV = follow-up [P].
+  Beneficiary extensions (no new routes):
+    - Household.tsx: replace composition line with API breakdown; show
+      current structured location + movement history read-only; legacy
+      city/district inputs relabelled "Address details" once locations land.
+    - Family.tsx: show member's current household/location if split apart
+      (read-only note "residing in linked household HH-...").
+  NEW shared components: LocationPicker (hierarchy select), AggregateGrid,
+  SizeBreakdown, MovementTimeline, DistributionTimeline.
+  i18n: add keys (en/ar) in LanguageContext for all new labels; location
+  type names, age bands, reasons/sources are enum-like codes with labels.
+
+--------------------------------------------------------------------------------
+SECTION 11 -- TESTS ACTUALLY EXECUTED AND EXACT RESULTS
+--------------------------------------------------------------------------------
+Environment: Python 3.14.8, pytest 8.3.3, SQLAlchemy 2.0.36 (matches
+requirements.txt). PowerShell 5.1, workdir D:\MIZANIFY\backend for pytest.
+
+T-1 Existing household suite on ISOLATED DB (tests/conftest.py mkstemp DB,
+    env set before import; production/shared DBs never referenced):
+    Command: python -m pytest tests/test_households.py -v
+    Result: 13 passed, 0 failed in 71.94s (1978 warnings, all deprecation:
+    pydantic v1-style Config/validators, utcnow(), anyio/starlette, FastAPI
+    on_event -- pre-existing, unrelated to POP).
+      test_household_retrieval_and_initialization PASSED
+      test_household_update                      PASSED
+      test_add_family_member                     PASSED
+      test_edit_family_member                    PASSED
+      test_deactivate_family_member              PASSED
+      test_beneficiary_access_own_household      PASSED
+      test_beneficiary_denied_other_household    PASSED
+      test_cross_org_access_denied               PASSED
+      test_unauthorized_modification_denied      PASSED
+      test_unauthorized_member_modification      PASSED
+      test_data_persistence_after_reload         PASSED
+      test_unauthenticated_access_denied         PASSED
+      test_legacy_family_endpoints_regression    PASSED
+
+T-2 POP-001 synthetic isolated-DB script (created ONLY under system Temp
+    kilo\pop001\ as pop001_synthetic_test.py; DB file
+    %TEMP%\pop001_synthetic.db created via Base.metadata.create_all, deleted
+    after run; NO migration executed; NO project .db touched):
+    Command: python pop001_synthetic_test.py
+    Result: 18/18 passed, exit 0. Exact checks:
+      S1 isolated tables created count=23            PASS
+      S2 no location/distribution tables exist yet   PASS
+      S3 households+family_members exist             PASS
+      S4 primary_beneficiary_id UNIQUE blocks 2nd HH PASS (IntegrityError --
+         evidences split/aggregate gap for Option A decision)
+      S5 household_reference UNIQUE                  PASS (IntegrityError)
+      S6 named member linked to household            PASS
+      S7 named active count =1 (declared size 5)     PASS
+      S8 GAP declared size != named (no aggregate tbl) PASS
+      S9 Household.organization_id nullable=True     PASS (gap confirmed)
+      S10 AssistanceRequest.organization_id NOT NULL PASS (stronger pattern)
+      S11 FamilyMember has NO organization_id column PASS
+      S12 Household has NO location/movement/split cols PASS
+      P1 adjacent periods allowed; overlap rejected  PASS (proposed-rule sim)
+      P2 total = named+aggregate =5                  PASS (proposed-rule sim)
+      P3 naming aggregate member: total unchanged    PASS (proposed-rule sim)
+      P4 duplicate distribution key rejected         PASS (proposed-rule sim)
+      P5 split moves (not copies), lineage kept      PASS (proposed-rule sim)
+      P6 point-in-time pop day5=1, day15=1            PASS (proposed-rule sim)
+    Note: P1-P6 validate the DESIGN RULES in pure Python; they do not test
+    unimplemented schema. S1-S12 test the REAL current schema on a synthetic
+    DB. A first run failed at P1 with TypeError (None end-date) in the test
+    script itself; fixed (open period = infinity) and re-run 18/18. Recorded
+    here for completeness; no application code was changed.
+
+T-3 NOT executed (by design/scope): full backend suite (89 functions across
+    backend/tests + root harnesses referencing their own test_*.db files),
+    frontend build/tests (no frontend test runner found in src inventory),
+    any Alembic command, any server/manual-test flow. Root harnesses were
+    inventoried only because several bind fixed test_*.db filenames and this
+    audit's boundary required fresh isolated DBs only.
+
+--------------------------------------------------------------------------------
+SECTION 12 -- PROTECTED-DATABASE HASH CONFIRMATION
+--------------------------------------------------------------------------------
+Method: Get-FileHash SHA256 (read-only stream) + Get-Item metadata BEFORE
+and AFTER all test runs. Files were never opened with SQLite, never written.
+(Tortoise note: hashing reads bytes; contents were not parsed/accessed via
+any DB engine. Length and LastWriteTimeUtc also unchanged -- stronger proof.)
+
+  backend/mizanify.db (production):
+    BEFORE Length=520192 LastWrite=2026-12-08T15:28:53.9536546Z
+           SHA256=28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+    AFTER  Length=520192 LastWrite=2026-12-08T15:28:53.9536546Z
+           SHA256=28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+    => UNCHANGED
+  backend/manual_test.db (shared manual-test):
+    BEFORE Length=655360 LastWrite=2026-12-08T15:24:19.4936003Z
+           SHA256=5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+    AFTER  Length=655360 LastWrite=2026-12-08T15:24:19.4936003Z
+           SHA256=5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+    => UNCHANGED
+Synthetic temp DB (%TEMP%\pop001_synthetic.db) deleted after T-2. No other
+project files were modified by this audit except creation of this report
+(and the reports/ directory). .pyc caches / .pytest_cache under backend were
+touched by pytest itself (unavoidable, content-free).
+
+--------------------------------------------------------------------------------
+SECTION 13 -- LIMITATIONS, RISKS, AND OPEN DECISIONS FOR APPROVAL
+--------------------------------------------------------------------------------
+Limitations of this audit:
+  L-1 Production/shared DB CONTENTS were not inspected (safety boundary):
+      row counts, NULL-org household prevalence, household_size vs member
+      discrepancies in live data, and alembic_version state are UNKNOWN.
+      Implementation approval must include a read-only data-profiling step
+      (on a copy) before the NOT NULL / drop-UNIQUE migration.
+  L-2 Only the household test file was executed (13/13). Full-suite health
+      is inferred from inventory + prior MT reports, not re-verified.
+  L-3 Frontend was read, not built/run. TS compile health unverified.
+  L-4 ERD/schema are proposals; no prototype migration was drafted/executed.
+
+Implementation risks to address at approval time:
+  R-1 Head-tenure modelling (Section 8, C-1): membership CHECK with member
+      XOR head_user must also cover "head is also a FamilyMember row" if
+      product later creates member rows for heads -- pick ONE convention
+      (recommendation: head is NOT a FamilyMember row; C-1 counts head once).
+  R-2 Age bands + sex buckets for aggregate counts must match field practice
+      (camp registration forms) and report bands exactly; 'unknown' buckets
+      required so partial data is never forced into false precision.
+  R-3 Historical named age-groups need DOB-at-date logic incl. missing DOB
+      bucket; members deactivated without effective dates in legacy data
+      limit back-history fidelity (membership backfill = created_at best
+      effort, flagged data-quality caveat in historical reports).
+  R-4 Campaign denominator for "not received" (Section 10) is a product
+      decision: households resident in campaign locations during window vs
+      all households in org. Default proposed: location-subtree-at-date.
+  R-5 Concurrent movement/distribution writes: service transactions +
+      partial unique indexes (Section 8) mitigate; SQLite write contention
+      under field load remains a platform consideration (out of scope here).
+  R-6 Case_worker write permissions + supervisor split approval (Section 9)
+      change current read-only staff household posture -- explicit sign-off.
+
+OPEN DECISIONS (approval checklist):
+  D-1 Option A head relaxation (nullable, drop UNIQUE) -- RECOMMENDED.
+  D-2 Age-band set + sex bucket vocabulary for demographic counts.
+  D-3 location_type vocabulary (camp/settlement/locality/district/...)
+      and whether hierarchy depth is capped (recommendation: uncapped
+      parent_id chain, cycle-checked in service).
+  D-4 Movement/distribution operator roles per Section 9 matrix.
+  D-5 Duplicate-distribution policy: hard block on idempotency/receipt only
+      (recommended) vs hard block on repeat household+item+campaign.
+  D-6 audit_events.organization_id addition (recommended yes).
+
+--------------------------------------------------------------------------------
+SECTION 14 -- PROPOSED ERD (text form; mermaid-compatible)
+--------------------------------------------------------------------------------
+  organizations ||--o{ users : "organization_id"
+  organizations ||--o{ households : "organization_id (to become NOT NULL)"
+  organizations ||--o{ locations : "organization_id NOT NULL [NEW]"
+  organizations ||--o{ distribution_campaigns : "organization_id NOT NULL [NEW]"
+  organizations ||--o{ aid_distributions : "organization_id NOT NULL [NEW]"
+  users ||--o| households : "primary_beneficiary_id (to become NULLABLE,"
+                             " UNIQUE dropped [EXTEND]; NULL = aggregate-only)"
+  households ||--o{ family_members : "household_id (nullable cache; history in
+                                      household_membership_history [NEW])"
+  households ||--o{ households : "origin_household_id [EXTEND] (split child -> parent)"
+  locations ||--o{ locations : "parent_id [NEW] (root NULL)"
+  households ||--o{ household_location_periods : "household_id [NEW]"
+  locations ||--o{ household_location_periods : "location_id [NEW]"
+  households ||--o{ household_demographic_counts : "household_id [NEW]"
+  households ||--o{ household_membership_history : "household_id [NEW]"
+  family_members ||--o{ household_membership_history : "family_member_id [NEW]"
+  users ||--o{ household_membership_history : "head_user_id XOR member [NEW]"
+  households ||--o{ household_split_events : "parent_household_id [NEW]"
+  households ||--o| household_split_events : "child_household_id UNIQUE [NEW]"
+  distribution_campaigns ||--o{ distribution_items : "campaign_id [NEW]"
+  services ||--o{ distribution_items : "service_id NULLABLE (catalogue link) [NEW]"
+  distribution_campaigns ||--o{ aid_distributions : "campaign_id [NEW]"
+  distribution_items ||--o{ aid_distributions : "item_id [NEW]"
+  households ||--o{ aid_distributions : "household_id NULLABLE [NEW]"
+  family_members ||--o{ aid_distributions : "family_member_id NULLABLE [NEW]"
+  locations ||--o{ aid_distributions : "location_id snapshot [NEW]"
+  household_location_periods ||--o{ aid_distributions : "location_period_id [NEW]"
+  assistance_requests ||--o{ aid_distributions : "assistance_request_id NULLABLE [NEW]"
+  users ||--o{ audit_events : "user_id (existing; +organization_id [EXTEND])"
+
+  Mermaid:
+  erDiagram
+    ORGANIZATIONS ||--o{ HOUSEHOLDS : has
+    ORGANIZATIONS ||--o{ LOCATIONS : has
+    USERS ||--o| HOUSEHOLDS : "heads (nullable)"
+    HOUSEHOLDS ||--o{ FAMILY_MEMBERS : "named members"
+    HOUSEHOLDS ||--o{ HOUSEHOLD_LOCATION_PERIODS : "residence history"
+    LOCATIONS ||--o{ HOUSEHOLD_LOCATION_PERIODS : "at"
+    HOUSEHOLDS ||--o{ HOUSEHOLD_DEMOGRAPHIC_COUNTS : "aggregate counts"
+    HOUSEHOLDS ||--o{ HOUSEHOLD_MEMBERSHIP_HISTORY : "tenure"
+    HOUSEHOLDS ||--o{ HOUSEHOLD_SPLIT_EVENTS : "parent splits"
+    DISTRIBUTION_CAMPAIGNS ||--o{ DISTRIBUTION_ITEMS : "contains"
+    DISTRIBUTION_CAMPAIGNS ||--o{ AID_DISTRIBUTIONS : "records"
+    DISTRIBUTION_ITEMS ||--o{ AID_DISTRIBUTIONS : "delivered as"
+    HOUSEHOLDS ||--o{ AID_DISTRIBUTIONS : "receives (household)"
+    FAMILY_MEMBERS ||--o{ AID_DISTRIBUTIONS : "receives (person)"
+
+--------------------------------------------------------------------------------
+SECTION 15 -- PROPOSED TEST PLAN (for implementation phase; not executed)
+--------------------------------------------------------------------------------
+All on isolated synthetic DBs (conftest pattern). Groups:
+  Normal: hybrid create (named / aggregate-only / mixed); add named member;
+    adjust aggregate buckets; movement happy path (Camp A->B, history kept,
+    current_location updated, identity/household_reference unchanged);
+    split with member subset + aggregate allocation (child lineage, members
+    moved not copied, parent history intact); campaign+item+household and
+    person distributions (location snapshot = residence at time); reports
+    current/historical/sizes/age-groups/named-vs-aggregate/coverage numbers
+    hand-verified on a fixed synthetic fixture.
+  Invalid: overlap movement (409, incl. backdated into closed period);
+    count<0 / quantity<=0; distribution to closed campaign; both/neither
+    recipient set; inactive location; cycle in location parents; split
+    allocating more aggregate than parent bucket holds; naming a member
+    without bucket decrement (total must still reconcile -- API rejects
+    inconsistent conversion payloads).
+  Cross-tenant: org2 staff 403 on org1 household/location/campaign/
+    distribution/report; org_admin foreign organization_id 403; distribution
+    mixing org1 household + org2 campaign/location/member rejected;
+    beneficiary other-household 403 (existing pattern); platform_admin
+    cross-org only with explicit org scope.
+  Duplicates/idempotency: same idempotency_key replay returns same row;
+    same receipt_reference different key 409; double-submit movement race
+    (sequential sim) leaves exactly one open period.
+  Historical: as_of before move counts at old location; as_of after split
+    counts members at new household/location; voided distribution excluded
+    from received counts but retained in ledger view; deactivated member
+    counted only within membership window.
+  Regression: existing 13 household tests + cases/services/assessments
+    suites green; legacy /beneficiary/family soft-delete preserved.
+
+================================================================================
+END OF POP-001 AUDIT -- STOP. No schema changes or migrations were performed.
+Awaiting explicit approval to implement (Section 13 decisions D-1..D-6).
+FINAL STATUS: PASS WITH LIMITATIONS
+================================================================================

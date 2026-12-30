@@ -1,0 +1,231 @@
+================================================================================
+MIZANIFY - LAN-002 + LAN-003 IMPLEMENTATION REPORT
+Same-Origin Application + Database/Launcher Hardening (local isolated only)
+================================================================================
+Target/project : HAMADA-DELL / D:\MIZANIFY (Windows PowerShell 5.1)
+Execution order: LAN-002 completed and its tests passed BEFORE LAN-003 began.
+Bind scope     : loopback 127.0.0.1 ONLY (no 0.0.0.0/LAN bind, no firewall
+                 change, no TLS/cert installation, no internet publication).
+Classification : PASS WITH LIMITATIONS
+                 (one required concurrent-write sub-test partially failed:
+                 pre-existing request_number race - see S.6. Everything else
+                 executed and passed. PASS is not claimed, per instructions.)
+
+--------------------------------------------------------------------------------
+S.1 FILES CHANGED AND WHY
+--------------------------------------------------------------------------------
+LAN-002 (same-origin):
+ - frontend\src\services\api.ts:135 - API base fallback changed from
+   'http://localhost:8000/api/v1' to relative '/api/v1'. Dev mode unchanged
+   (frontend\.env still supplies the absolute Vite-dev URL); production
+   builds are now same-origin by construction.
+ - frontend\.env.production (NEW) - VITE_API_URL=/api/v1 for production
+   builds (Vite loads .env.production only in build mode).
+ - frontend\dist\ (REBUILT) - `npm run build` output; verified to contain
+   zero "localhost:8000" strings and to reference /api/v1 relatively.
+ - backend\app\main.py - after the API routers, when frontend/dist exists
+   (or FRONTEND_DIST_DIR set): a catch-all GET serves dist files and falls
+   back to index.html for SPA routes; paths under api/, docs, redoc,
+   openapi.json return JSON 404 instead. When no build exists, the previous
+   API-only mode (GET / JSON) is preserved exactly. Path traversal outside
+   dist cannot escape (normpath + prefix check; probe-verified).
+ - backend\app\core\config.py - new setting FRONTEND_DIST_DIR ("" = auto-
+   detect <project>/frontend/dist).
+LAN-003 (DB + launcher hardening):
+ - backend\app\db\session.py - SQLAlchemy connect event listener applying
+   PRAGMA journal_mode=WAL, busy_timeout=5000, synchronous=NORMAL to every
+   SQLite connection (no-op for non-SQLite URLs).
+ - backend\app\core\config.py - new setting LOG_DIR ("" = legacy default).
+ - backend\app\main.py - provider_diagnostics log directory now honors
+   LOG_DIR (launcher points it at the data dir; project-local backend\logs
+   is no longer required at runtime).
+ - backend\start_lan_demo.ps1 (NEW) - guarded launcher (S.4).
+ - backend\lan_demo_tools.py (NEW) - backup/restore/verify for the LAN DB
+   only, with fail-closed path guards (S.5).
+Outside the project (demo runtime artifacts, %TEMP%\MIZANIFY_LAN_DEMO\):
+ data\mizanify_lan_demo.db (+ -wal/-shm), data\secret.txt (persistent
+ SECRET_KEY, never printed), data\logs\, backups\, lan_credentials.txt
+ (local-only synthetic passwords, not in this report), seed_lan_demo.py.
+
+--------------------------------------------------------------------------------
+S.2 LAN-002 SUMMARY AND TEST RESULTS
+--------------------------------------------------------------------------------
+- Frontend production build: PASS (tsc + vite, 2404 modules; only the known
+  >500kB chunk warning and harmless zod annotation notices).
+- Bundle check: "localhost:8000" hits in dist = 0; "/api/v1" present
+  relatively. No Vite dev server needed at runtime: FastAPI serves dist.
+- Loopback runtime probe (backend on 127.0.0.1:8012 serving dist + API on
+  the DEMO-002 isolated DB): 19/19 PASS -
+  GET / = SPA index; built JS asset served (804925 bytes, no localhost:8000);
+  SPA fallback for /login, /population/overview, /population/households,
+  /distributions, /some/deep/spa/route all 200 text/html; /favicon.svg 200;
+  encoded traversal returned the SPA (no source leak); unknown
+  /api/v1/does-not-exist-xyz = JSON 404 {"detail": ...};
+  login x4 demo accounts 200; beneficiary /persons = 403;
+  unauthenticated /persons = 401; households/me 200.
+- Arabic RTL / English LTR and role permissions: untouched by these changes
+  (same SPA bundle logic, same server-side RBAC) and login/role probes above
+  passed over the same-origin path. No browser click-through was automated
+  (no browser automation on this host - same limitation as DEMO-002);
+  SPA serving + API behavior were verified over HTTP.
+- Backend regression suites after LAN-002 changes: 33 passed
+  (test_population_api + test_pop004_regression + test_households +
+  test_e2e_integration), 0 failed.
+
+--------------------------------------------------------------------------------
+S.3 LAN-003 CHANGES SUMMARY
+--------------------------------------------------------------------------------
+- SQLite pragmas via connection event (session.py): verified through the app
+  engine on the LAN DB: journal_mode=wal, busy_timeout=5000,
+  synchronous=1 (NORMAL).
+- Single worker: launcher never passes --workers (uvicorn default 1) and
+  prints "Workers = 1 (single worker enforced)".
+- Independent data dir (S.4), fresh empty LAN DB created ONLY via the
+  existing create_all path + synthetic seed (org/users/service/household/
+  member, same accounts pattern as DEMO-002, new LAN credentials file).
+  No Alembic migration executed; production/manual DBs never opened.
+- Persistent SECRET_KEY: generated once by the launcher into
+  data\secret.txt (64 hex chars; value never printed/logged) and injected
+  via env. Persistence proven: logins succeeded after stop/restore/restart.
+- Runtime profile forced by launcher: AI_ENABLED=false, DEBUG=false,
+  ENVIRONMENT=production (side effect verified: /docs returns 404).
+- Logs/data outside the project: LOG_DIR=data\logs (provider_diagnostics.log
+  confirmed created there); DB + secret + backups all under the data dir.
+
+--------------------------------------------------------------------------------
+S.4 LAUNCHER GUARDS (backend\start_lan_demo.ps1) - TESTED
+--------------------------------------------------------------------------------
+Data directory: %TEMP%\MIZANIFY_LAN_DEMO\data
+  resolved: C:\Users\Hamada-DELL\AppData\Local\Temp\MIZANIFY_LAN_DEMO\data
+  database: ...\data\mizanify_lan_demo.db (fresh, synthetic LAN demo only)
+Guards (fail-closed, exit 2 REFUSED):
+ G-a Data dir inside the project tree -> refused. TEST: -DataDir
+     D:\MIZANIFY\backend\landata => REFUSED exit 2. PASS.
+ G-b Preset DATABASE_URL resolving anywhere except exactly the approved
+     LAN DB -> refused. TEST: DATABASE_URL=sqlite:///D:/MIZANIFY/backend/
+     mizanify.db => REFUSED exit 2 (path string compare only; that DB was
+     not opened). PASS.
+ G-c Happy path: -CheckOnly exit 0 prints resolved DATABASE_URL/data/log
+     paths, port, workers=1, AI/DEBUG/ENVIRONMENT profile, docs-disabled
+     (no secret value printed). PASS.
+Start/stop: app started via the launcher on 127.0.0.1:8012 twice (initial +
+after restore), stopped cleanly both times; port 8012 verified FREE after.
+NOTE: ports 8000/5173 were occupied throughout by the owner's OWN pre-
+existing uvicorn/Vite processes (PIDs observed, command lines loopback);
+they were NOT touched or stopped by this task, so LAN-003 runtime tests used
+8012 (the launcher's -Port parameter; default remains 8000 for final use).
+
+--------------------------------------------------------------------------------
+S.5 BACKUP / RESTORE RESULTS (LAN demo DB only)
+--------------------------------------------------------------------------------
+Tool: backend\lan_demo_tools.py (online sqlite3 backup -> integrity_check ->
+SHA256; restore archives the previous DB trio to backups\pre-restore-<ts>\
+(copy-only, nothing deleted), verifies expected/original SHA256).
+- Backup (app running, online): BACKUP_OK integrity=ok
+  file : %TEMP%\MIZANIFY_LAN_DEMO\backups\mizanify_lan_demo_backup_20261213-184803.db
+  size : 868352 bytes
+  SHA256: b4c48da973789d2eb2e58e30554ca52715ed05a7baf11f6f5ff7ff5bcd687934
+- Restore without --app-stopped: REFUSED exit 2. PASS.
+- Restore (app stopped, --expected-sha256 given): RESTORE_OK,
+  RESTORE_SHA256 equals backup SHA256 (matches_backup=True), exit 0.
+  Previous DB archived to backups\pre-restore-20261213-184933\.
+- Verify tool on restored DB: integrity=ok, SHA256 == backup hash. PASS.
+- Post-restore restart via launcher + login + data checks: PASS (S.6).
+Note: after probe-B writes, the main DB file hash still equals the backup
+hash because WAL-mode writes live in mizanify_lan_demo.db-wal until
+checkpoint - expected SQLite behavior, not data loss (probe B read the data
+back through the app successfully).
+
+--------------------------------------------------------------------------------
+S.6 LAN-003 TEST RESULTS (including the one partial failure)
+--------------------------------------------------------------------------------
+Executed probe A (launcher-served app, production profile): 12 PASS, 1 FAIL.
+ PASS: SPA at /, /docs=404, API JSON 404, login x4 (LAN credentials),
+       households/me seeded, create+submit+assign request (id 1).
+ Concurrent writes: 8 caseworker notes on the same case + 4 simultaneous
+ beneficiary request creates (12 threads):
+   - Notes: 8/8 persisted (verified by re-reading the case).
+   - Creates: 3/4 succeeded; 1 returned HTTP 500.
+   - Root cause (backend log): sqlite3.IntegrityError UNIQUE constraint
+     failed: assistance_requests.request_number at commit
+     (routes.py:987 create_request -> request_service.py:62). Two threads
+     computed the same REQ-2026-000003 number. This is a PRE-EXISTING
+     application-level sequence race - NOT a SQLite lock (no "database is
+     locked" occurred; WAL + busy_timeout=5000 otherwise held, and a
+     sequential retry create succeeded, probe B new_id=5).
+Executed probe B (after stop + restore + launcher restart): 5/5 PASS -
+ login x2 roles (persistent SECRET_KEY), request 1 + all 8 notes survived
+ restart/restore, sequential create recovered (201), SPA still served.
+Pragmas: wal / 5000 / NORMAL verified via app engine. PASS.
+Guard refusals: PASS (S.4/S.5). Backup/Restore: PASS (S.5).
+Post-LAN-003 regression subset: test_population_api + test_households
+ 23 passed (pragma event does not break isolated test DBs).
+Protected DBs: hashes unchanged before/after (S.7); the app was never
+ pointed at them (launcher guard + assertion), no migration ran.
+
+--------------------------------------------------------------------------------
+S.7 PROTECTED DATABASE HASHES (hash-only; contents never read/queried)
+--------------------------------------------------------------------------------
+backend\mizanify.db    BEFORE == AFTER
+  len 520192  SHA256 28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+backend\manual_test.db BEFORE == AFTER
+  len 655360  SHA256 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+
+--------------------------------------------------------------------------------
+S.8 WARNINGS AND LIMITATIONS
+--------------------------------------------------------------------------------
+ L1 (the partial failure) Simultaneous request CREATION can collide on
+    request_number (request_service.py create_request, count/date-based
+    numbering) -> one creator gets HTTP 500 UNIQUE constraint. Pre-existing,
+    unrelated to WAL. Demo guidance: create requests sequentially (the
+    scripted mentor flow is sequential, so unaffected). Proper fix = atomic
+    sequence or retry-on-IntegrityError in create_request + regression test
+    - separate approved task, NOT done here (scope discipline).
+ L2 Owner processes on 8000/5173 were left running (untouched). Before the
+    final demo: stop them, then .\start_lan_demo.ps1 (default port 8000)
+    and open http://127.0.0.1:8000 - do not point the UI at 8012 by hand;
+    with relative API paths any port works, but 8000 is the launcher default.
+ L3 Loopback HTTP only, by task prohibition: no LAN bind, TLS, or firewall
+    work was done. LAN-001 Phases 3-5 (HTTPS, packaging, multi-device
+    acceptance) remain future approved tasks.
+ L4 No browser-automation click-through (unavailable on host): SPA serving,
+    assets, login and workflow were verified over HTTP against the real
+    backend/DB; one manual browser rehearsal is still recommended.
+ L5 Known unrelated carry-overs unchanged: 3 unassigned-caseworker
+    test_cases failures (assign-first ordering avoids them, as in probes);
+    passlib bcrypt-version warning (harmless); >500kB bundle chunk warning.
+ L6 LAN DB current state: contains probe data (requests incl. id 1 with 8
+    notes, sequential recovery request id 5). For a pristine rehearsal,
+    create a new request or re-seed (delete only the LAN demo DB file in
+    the data dir AS OWNER ACTION, then run seed_lan_demo.py with
+    PYTHONPATH=D:\MIZANIFY\backend) - this task deleted nothing.
+
+--------------------------------------------------------------------------------
+S.9 ROLLBACK (owner-executed if ever required; nothing auto-deleted here)
+--------------------------------------------------------------------------------
+ 1. Frontend: api.ts:135 fallback back to 'http://localhost:8000/api/v1';
+    remove frontend\.env.production; rerun `npm run build` (owner action)
+    to regenerate a localhost-style dist, or restore dist from backup.
+ 2. Backend: remove the SPA-serving block in app\main.py (restore plain
+    GET / JSON), remove FRONTEND_DIST_DIR/LOG_DIR settings (config.py),
+    remove the pragma event listener (app\db\session.py), restore the
+    legacy log_dir line in main.py.
+ 3. Delete (owner action) backend\start_lan_demo.ps1 and
+    backend\lan_demo_tools.py.
+ 4. Runtime data under %TEMP%\MIZANIFY_LAN_DEMO\ is disposable demo state;
+    the DEMO-002 DB under %TEMP%\MIZANIFY_DEMO\ is likewise untouched by
+    LAN-003 and remains available. Rollback does not affect protected DBs.
+
+CLASSIFICATION: PASS WITH LIMITATIONS
+Justification: LAN-002 fully passed (build, same-origin serving, SPA/API
+routing, login/RBAC probes 19/19, suites 33/33). LAN-003 delivered WAL+
+busy_timeout+synchronous, single-worker guarded launcher with data-dir DB +
+persistent SECRET_KEY + production profile + outside-project logs, and
+backup/restore proven by SHA256 - all executed tests passed EXCEPT the
+concurrent-create sub-test, which exposed a pre-existing request_number
+race (1 of 4 simultaneous creates -> 500; DB locking itself held with zero
+"database is locked" errors). Per the success condition, plain PASS is not
+claimed. No migration ran, nothing was bound to a LAN interface, no
+firewall/cert changes were made, no protected DB was touched (hashes equal
+before/after), and no files were deleted. STOP after this report.
+================================================================================

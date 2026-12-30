@@ -1,0 +1,513 @@
+================================================================================
+MIZANIFY - LAN-001 ARCHITECTURE & SECURITY AUDIT (Multi-Device Portable LAN Demo)
+================================================================================
+Target/project : HAMADA-DELL / D:\MIZANIFY (Windows PowerShell 5.1)
+Mode           : READ-ONLY static inspection. No services started (nothing
+                 bound to 0.0.0.0 or any interface), no DB access/modification,
+                 no migrations, no source/config/.env/firewall changes, no
+                 secrets printed. Prior-phase evidence (POP-004/005,
+                 DEMO-001/002/003) is cited where it was experimentally proven.
+Target design  : One Windows host runs app+DB; other LAN devices use a browser
+                 against the host LAN address. Synthetic data only for demo.
+Classification : READY WITH LIMITATIONS (LAN demo is implementable with the
+                 S.8 phases + S.10 approval gates; NOT ready to run multi-
+                 device as-is, and a real-data pilot is gated - see S.4/S.10)
+
+--------------------------------------------------------------------------------
+1. CURRENT ARCHITECTURE AND VERIFIED FILE PATHS
+--------------------------------------------------------------------------------
+Process model today (two processes, developer-operated):
+  Browser -> Vite dev server (frontend, :5173) -> absolute API calls ->
+  FastAPI/uvicorn (backend, :8000) -> SQLAlchemy -> SQLite file.
+There is no single-process serving: the backend does NOT serve the frontend.
+
+Backend entry/lifecycle:
+- D:\MIZANIFY\backend\app\main.py:12-19 create_app() builds FastAPI with
+  docs_url/redoc_url conditionally (line 17-18, see S.3). Module-level
+  `app = create_app()` line 60. No lifespan handler; startup logic is the
+  deprecated @app.on_event("startup") at lines 31-35 which ONLY runs
+  Base.metadata.create_all(bind=engine) (auto-creates missing tables in
+  whatever DB DATABASE_URL targets; it does NOT migrate existing schemas -
+  proven in POP-004: the legacy production schema returns 500s on household
+  reads under current code). No shutdown hook, no engine.dispose(), no
+  background tasks/scheduler anywhere in backend/app (grep: no
+  BackgroundTasks/threading/socket code; only passlib CryptContext matched).
+- Routers: legacy api_router then population_router, both prefix /api/v1
+  (main.py:39-41). GET / returns {name, version, status} (lines 43-45).
+- Logging: module logger INFO (line 9); a FileHandler creates
+  backend\logs\provider_diagnostics.log next to the app package at import
+  time (lines 47-55) - i.e. the code directory must be writable at runtime.
+- Launch: NO uvicorn.run() in code and no pyproject.toml. Startup is manual:
+  `python -m uvicorn app.main:app --host <...> --port <...>` (host/port are
+  CLI choices, not code). One existing launcher template:
+  backend\run_manual_backend.ps1 (lines 25-37) sets DATABASE_URL to an
+  ISOLATED test DB with a refusal guard against the operational DB name,
+  BCRYPT_ROUNDS=4, AI_ENABLED=false, DEBUG=true, binds 127.0.0.1 only.
+  It targets backend\manual_test.db - a PROTECTED shared DB that must NOT
+  be reused for LAN demo; the pattern (guard + explicit env + loopback/live
+  choice) is the reusable asset, not the target.
+
+Configuration (backend\app\core\config.py, pydantic-settings, .env file):
+- HOST default "0.0.0.0" (line 14), PORT 8000 (line 15) - defaults only;
+  actual bind comes from the uvicorn CLI. ENVIRONMENT default "production"
+  (line 11), DEBUG default False (line 10) - BUT backend\.env currently
+  overrides DEBUG=true / ENVIRONMENT=development (DEMO-001, values other
+  than secrets). DATABASE_URL default sqlite:///./mizanify.db (line 18)
+  and .env points at backend\mizanify.db (DEMO-001) - see risk C-2.
+- CORS_ORIGINS default ["http://localhost:5173"] (line 30); CORSMiddleware
+  allow_origins from settings with allow_credentials=True and
+  allow_methods/headers ["*"] (main.py:22-28).
+- JWT: ALGORITHM HS256 (config:22), ACCESS_TOKEN_EXPIRE_MINUTES=60 (23),
+  REFRESH_TOKEN_EXPIRE_DAYS=7 (24), BCRYPT_ROUNDS=12 (27). SECRET_KEY
+  defaults "" (21) with a per-process random fallback
+  `os.urandom(32).hex()` when unset (53-55) and a >=32-char minimum
+  enforced (56-57). A SECRET_KEY key exists in backend\.env (value never
+  inspected/printed in any phase).
+- AI: AI_ENABLED default True (42), providers gemini/openai (33-41); no key
+  configured (DEMO-001) so AI is gracefully unavailable. For the LAN demo
+  the launcher must force AI_ENABLED=false (as DEMO-002 did).
+
+Frontend build/tooling:
+- frontend\package.json: scripts dev/build(tsc -b && vite build)/lint/
+  preview (lines 6-11); React 19, Vite 5.4, TS 7. Build output frontend\dist
+  exists (POP-005 build; dist\index.html present). No frontend\.env.production.
+- frontend\vite.config.ts: dev server port 5173 (line 8) with a /api proxy to
+  http://localhost:8000 rewriting /api -> /api/v1 (lines 9-15). NOTE: the
+  proxy is effectively bypassed today because the API client uses an
+  ABSOLUTE base URL (below); the proxy only matters if the client used
+  relative /api paths.
+- API URL: frontend\src\services\api.ts:135
+  `API_BASE_URL = import.meta.env.VITE_API_URL || 'http://localhost:8000/api/v1'`
+  and frontend\.env VITE_API_URL = http://localhost:8000/api/v1
+  (components verified in DEMO-003). Login POSTs JSON {email,password} to
+  {base}/auth/login (api.ts:198-199) - matches backend UserLogin.
+  => On a LAN client device, "localhost:8000" is the CLIENT itself. This
+  single fact breaks multi-device access today (risk H-1) and is also why
+  DEMO-002/003 required the backend on host port 8000 + dev server on 5173.
+- Static serving capability: NONE. Grep of backend/app for StaticFiles /
+  FileResponse / mount found nothing. FastAPI serves only API + GET / JSON.
+  Serving dist/ would be new code (mount or catch-all SPA fallback) - S.6.
+
+Runtime dependencies (verified on this host):
+- Host Python 3.14.8 (`python --version`). backend\requirements.txt pins:
+  fastapi==0.115.0, uvicorn[standard]==0.32.0, sqlalchemy==2.0.36,
+  alembic==1.13.2, python-jose[cryptography]==3.3.0, passlib[bcrypt]==1.7.4,
+  pydantic==2.14.1, pydantic-settings==2.6.1, python-dotenv, httpx,
+  google-generativeai==0.8.3 AND google-genai==3.6.1 (both generations),
+  openai==3.60.0, pytest==8.3.3 (test dep shipped in prod list).
+  No PyInstaller spec anywhere in the project (0 *.spec outside
+  node_modules), no pyproject/setup.py packaging. All DEMO/POP phases ran
+  successfully on this Python/pin combination (with the known harmless
+  passlib "error reading bcrypt version" warning - passlib 1.7.4 is
+  unmaintained upstream; bcrypt itself works).
+- Database config: backend\app\db\session.py:5-9 create_engine with
+  SQLite connect_args check_same_thread=False and pool_pre_ping=True;
+  SessionLocal autocommit=False (line 11); get_db yields/closes per request
+  (16-21). NO journal_mode=WAL, NO busy_timeout, NO pool sizing/timeout
+  configuration anywhere (grep-verified absence of wal/busy pragmas).
+- Alembic exists (backend\alembic\versions: 8 files) but startup uses
+  create_all, not migrations; POP-004 gate: migrating the legacy production
+  DB is a separate, unauthorized, future task.
+- Auth/session behavior (verified DEMO-003 + code): exact-match email
+  login, bcrypt verify (security.py:10-11), 5 failed attempts -> 15-min
+  lock (auth_service), tokens stored by the SPA in localStorage
+  (AuthContext), inactive users get 403 only when calling protected APIs
+  (dependencies.py). Role + organization enforcement is server-side in
+  services (RequestService/PopulationService scoping, DEMO-001 S.5) and
+  was probe/E2E-verified including cross-org 404s.
+
+--------------------------------------------------------------------------------
+2. FINDINGS WITH FILE REFERENCES AND LINE NUMBERS
+--------------------------------------------------------------------------------
+F1  Backend does not serve the SPA. main.py mounts only API routers
+    (39-41) + GET / JSON (43-45); zero StaticFiles/FileResponse/mount in
+    backend/app. LAN clients therefore cannot be served by port 8000 today.
+F2  Frontend API base is absolute localhost. api.ts:135 fallback +
+    frontend\.env VITE_API_URL=http://localhost:8000/api/v1. On any other
+    device this targets the wrong machine (DEMO-003 C1). Vite proxy
+    (vite.config.ts:9-15) does not rescue this because axios baseURL is
+    absolute.
+F3  No TLS anywhere. No ssl/certfile configuration in code, config, or
+    launchers (grep). Uvicorn is launched plain-HTTP in every script/probe.
+    Credentials, bearer JWTs and beneficiary PII would cross the LAN in
+    cleartext (risk C-1, S.3/S.6).
+F4  Startup auto-create + default DB pathpoint at production file.
+    main.py:31-35 create_all on every boot; config.py:18 default
+    DATABASE_URL sqlite:///./mizanify.db; backend\.env points to
+    backend\mizanify.db (DEMO-001). A plain host startup (the natural
+    "double-click launcher" mistake) opens the production DB file - which
+    also fails at runtime (POP-004 legacy-schema 500s). The safe pattern
+    already exists in run_manual_backend.ps1:25-37 / DEMO-002 guard.
+F5  SQLite concurrency settings are defaults. session.py:5-9 only
+    check_same_thread=False + pool_pre_ping. No WAL, no busy_timeout, no
+    pool tuning. SQLite allows ONE writer; concurrent writes from several
+    devices risk immediate "database is locked" errors surfaced as 500s.
+    Sync endpoints run in FastAPI's threadpool, so true multi-thread write
+    contention is possible even with one uvicorn worker.
+F6  Docs exposure tied to env. main.py:17-18 enables /docs+/redoc when
+    DEBUG or ENVIRONMENT != "production". Current .env (DEBUG=true,
+    ENVIRONMENT=development) => full API docs reachable by anyone who can
+    reach the port. Harmless for loopback dev; sensitive on a LAN bind.
+F7  Bind address is operator choice, defaulting wide. config HOST=0.0.0.0
+    (config.py:14); uvicorn CLI decides actual bind. run_manual_backend.ps1
+    binds 127.0.0.1 (safe), DEMO-002 used 127.0.0.1 explicitly. A LAN demo
+    needs deliberate 0.0.0.0/LAN-IP bind + a Windows Firewall inbound rule
+    (admin action - approval gate G2) scoped to the private network/port,
+    otherwise Windows will block inbound or, worse, expose other profiles.
+F8  CORS is dev-shaped. config.py:30 allows only http://localhost:5173;
+    main.py:24-27 allow_credentials=True with wildcard methods/headers.
+    LAN origins (https://<host>:8000 or :5173 from another machine) are
+    blocked today. Same-origin serving (S.6) removes the need for CORS in
+    the demo topology entirely - preferred over widening origins.
+F9  Session survivability depends on env SECRET_KEY. config.py:53-55: if
+    SECRET_KEY is unset/empty a random key is generated PER PROCESS, so all
+    tokens die on restart and multiple workers would disagree. With the
+    .env key set (current state) tokens survive restarts (60-min access /
+    7-day refresh windows). Portable packaging must provision a persistent
+    secret in the data directory, never baked into the executable (S.7).
+F10 No rate limiting. No slowapi/throttle/limit code in backend/app.
+    Mitigation present: bcrypt (12 rounds) + 5-strike/15-min account
+    lockout (auth_service.py:19-26, DEMO-003). Residual: LAN credential
+    stuffing is slowed, but the lockout is also a per-account DoS lever.
+F11 Error surface is acceptable. FastAPI default handlers; E2E-verified
+    404s contain no tracebacks (test_e2e_integration.py). DEBUG does not
+    add traceback rendering in this stack. Audit logging exists for login
+    (routes.py:67-77) and agent tool execution; request timeline provides
+    per-case history (DEMO-002 probe).
+F12 Packaging today = source tree + manual venv. No spec/installer/launcher
+    for end users; run_manual_backend.ps1 is a developer/loopback launcher.
+    Code assumes a WRITABLE app directory (logs at main.py:48-51; default
+    sqlite path relative to CWD config.py:18) - incompatible with
+    Program Files installs without a data-directory design (S.7).
+F13 Dependency hygiene. requirements.txt carries BOTH google-generativeai
+    (deprecated shim) and google-genai, openai, and pytest in the runtime
+    list; bcrypt (via passlib[bcrypt]) is unpinned. For a frozen demo build
+    with AI_ENABLED=false these inflate size and PyInstaller failure modes;
+    a slim demo profile should drop AI/test deps (S.7).
+
+--------------------------------------------------------------------------------
+3. SECURITY RISKS CLASSIFIED (Critical / High / Medium / Low)
+--------------------------------------------------------------------------------
+CRITICAL
+ C-1 Plain HTTP on the LAN. No TLS (F3): login passwords, access/refresh
+     JWTs (localStorage bearer, 60-min/7-day windows) and beneficiary/
+     household PII traverse the network unencrypted and unauthenticated as
+     to server identity. Anyone on the same Wi-Fi/LAN segment (or a rogue
+     hotspot with the same SSID) can passively harvest or actively relay.
+     Impact is bounded ONLY because the demo must use synthetic data;
+     BLOCKER for any real beneficiary data.
+ C-2 Wrong-database startup on the host. Default/env DATABASE_URL points
+     at the production file (F4). A plain launch for the demo would (a)
+     serve demo accounts = not found (401s, confusing), and (b) run
+     create_all against the production file. Mitigated by launcher guard
+     pattern in DEMO-002/run_manual_backend.ps1 - must be mandatory in the
+     shipped launcher (positive path assertion + refusal, fail-closed).
+HIGH
+ H-1 Absolute localhost API URL breaks/misleads multi-device use (F2):
+     clients silently call their own loopback; symptom mimics C1/C2 from
+     DEMO-003. Must become same-origin relative (build-time) before LAN use.
+ H-2 Unscoped exposure surface once bound to LAN: 0.0.0.0 default (F7) +
+     docs exposed under current env (F6) + no rate limiting (F10). Anyone
+     who can route to the port enumerates the full API schema via /docs.
+     Controls: production env in launcher (DEBUG=false,
+     ENVIRONMENT=production), firewall rule scoped to Private profile +
+     port, docs disabled by config in the demo profile.
+ H-3 SECRET_KEY lifecycle (F9): per-process random fallback = mass logout
+     on every restart and worker divergence; a copied .env = full token
+     forgery capability. Requires first-run generation into a ACL-protected
+     data-dir secret file, excluded from backups/reports/screenshots.
+ H-4 SQLite write contention (F5): concurrent case updates from 2+ devices
+     can produce locked-database 500s mid-demo (availability/integrity of
+     the presentation). Needs WAL + busy_timeout + single-worker design
+     (config change requiring approval) and the S.9 lock-recovery test.
+MEDIUM
+ M-1 CORS wildcard methods/headers with credentials (F8) - acceptable only
+     because origins list is a single localhost entry; widening it for LAN
+     would weaken CSRF posture. Same-origin serving avoids the issue.
+ M-2 No login throttling beyond lockout (F10); lockout enables targeted
+     account DoS. Acceptable for synthetic demo; revisit for pilot.
+ M-3 SPA token storage in localStorage (AuthContext): any XSS = token theft
+     for up to 7 days (refresh). No XSS sinks were found in prior audits,
+     but this is the standing residual risk of the current design.
+ M-4 passlib 1.7.4 unmaintained + noisy bcrypt-version warning (works, but
+     a frozen build must pin/test the exact bcrypt wheel; long-password
+     72-byte bcrypt truncation applies to any future password policy).
+ M-5 No certificate/private-CA infrastructure exists yet (F3): mkcert-style
+     trust must be installed per client device (admin per device) or users
+     will click through warnings - defeating H/C-1 protections (gate G3).
+ M-6 Runtime writes into the code tree (logs, default DB path, F12):
+     frozen installs under Program Files will fail or silently misbehave
+     without the S.7 data-directory design.
+LOW
+ L-1 Vite proxy vs absolute URL confusion (F2): developers may "fix" the
+     wrong layer. Documentation in the runbook must state the client uses
+     VITE_API_URL, not the proxy, in the current build.
+ L-2 GET /api/v1/ root info endpoint (main.py:43-45) and /docs in dev:
+     fingerprinting only, given H-2 controls.
+ L-3 First-load weight: POP-005 noted a >500kB chunk warning; over slow
+     Wi-Fi the SPA shell loads slower but is cacheable static assets (S.6).
+ L-4 Operational: 60-min access tokens will expire mid-long-demo if a
+     session is left idle; refresh (7-day) silently renews via interceptor
+     (api.ts:160-194) - presenters should log in fresh before the meeting.
+
+--------------------------------------------------------------------------------
+4. SQLITE SUITABILITY ASSESSMENT
+--------------------------------------------------------------------------------
+Verdict: ACCEPTABLE for the small SYNTHETIC LAN demo under strict conditions;
+NOT acceptable as the database for a real multi-user pilot with beneficiary
+data. PostgreSQL is REQUIRED before any real-data pilot (gate G5).
+
+Why SQLite still works for the demo: the recommended workflow is essentially
+sequential (one presenter drives 2-4 devices through scripted steps), data
+volume is tiny (file was 868KB after DEMO-002 dry run), reads dominate, and
+SQLite-in-WAL mode with a busy timeout comfortably absorbs brief write
+overlap from a second device. The file also gives free portability: backup =
+stop app + copy one file (plus -wal/-shm if WAL is enabled and not yet
+checkpointed - the S.8 backup script must stop the process first, or use
+SQLite's online backup API); restore = replace file while stopped.
+
+Conditions (all required, S.8 Phase 2):
+ (1) Single uvicorn worker (never --workers >1; also create_all at startup
+     main.py:34 must never race). (2) WAL journal + busy_timeout>=5000ms +
+     synchronous=NORMAL set via SQLAlchemy connect event (proposed change to
+     session.py - approval G4; today neither pragma exists, F5).
+ (3) Fresh demo DB created via create_all (allowed path, DEMO-002) - NEVER a
+     copy of backend\mizanify.db/manual_test.db: the production file is the
+     legacy pre-POP schema and current code 500s on it (POP-004), and copying
+     it would also copy real data into a demo (prohibited).
+ (4) Synthetic data only, presenter accepts occasional locked-write retry
+     (S.9 T6/T7 tests prove behavior before the mentor meeting).
+Why PostgreSQL for a pilot: concurrent multi-writer casework is the core
+workload (caseworkers/supervisors editing the same cases), SQLite serializes
+writers at the file level and will surface lock errors under real parallel
+use; PostgreSQL gives row-level locking, better backup/HA tooling, and
+removes the single-file blast radius. Alembic migrations exist (8 files) but
+the legacy-production-schema migration is unexecuted/unauthorized (POP-004
+gate B1) - a pilot DB strategy is its own approved task, not part of LAN-001.
+
+--------------------------------------------------------------------------------
+5. RECOMMENDED PORTABLE ARCHITECTURE
+--------------------------------------------------------------------------------
+Single host process, same-origin everything (eliminates F1/F2/F8 in one move):
+
+  LAN client browser
+      |  https://<host-lan-name-or-IP>:8000   (one port, one origin)
+      v
+  Windows host: MIZANIFY.exe (PyInstaller onedir, S.7)
+    +-- uvicorn (1 worker, HTTPS via ssl_certfile/keyfile, S.6)
+    +-- FastAPI API under /api/v1            (existing routers, unchanged)
+    +-- Static SPA: dist/ mounted + catch-all fallback to index.html
+    |     (new code, Phase 1: exclude /api/* from fallback; API 404s stay JSON)
+    +-- SQLite (WAL) at <data-dir>\mizanify_demo.db   (outside exe dir)
+    +-- data-dir: secret file, logs\, backups\         (user-writable, S.7)
+
+Client build change (Phase 1, source task): frontend built ONCE with a
+RELATIVE API base (VITE_API_URL=/api/v1 or base './' equivalent) so the same
+dist works on the host's LAN IP, its hostname, and localhost during dev
+testing. No per-device configuration; browsers only need the mkcert root CA
+trusted (S.6). Dev workflow may keep Vite :5173 + proxy locally, but the
+shipped artifact is the same-origin build.
+
+Host launcher (Phase 4, adapted from run_manual_backend.ps1 guard pattern):
+asserts resolved DATABASE_URL == <data-dir>\mizanify_demo.db (fail-closed,
+prints the path), forces AI_ENABLED=false, DEBUG=false,
+ENVIRONMENT=production, BCRYPT_ROUNDS=12, provisions/loads SECRET_KEY from
+<data-dir>\secret.txt (generated first run, never printed), then execs
+uvicorn --host 0.0.0.0 --port 8000 --workers 1 --ssl-*. Ctrl+C = clean stop
+(FastAPI has no shutdown hook today; uvicorn handles SIGINT gracefully -
+verify in T1).
+
+Backup/restore (operator runbook, Phase 2 scripts):
+ backup: stop app -> copy mizanify_demo.db (+ -wal/-shm if present) to
+   backups\YYYYMMDD-HHMMSS\ + SHA256SUMS.txt. Never copy ONLY the .db file
+   while WAL is hot. Alternative online method: python sqlite3
+   Connection.backup() into the timestamped folder (proposed utility).
+ restore: stop app -> replace db file from a verified backup -> start ->
+   smoke-login each role. Secret file is backed up SEPARATELY (ACL) or
+   operations accept forced re-login after restore (tokens die only if the
+   secret also changes).
+
+--------------------------------------------------------------------------------
+6. RECOMMENDED LAN ACCESS AND HTTPS DESIGN
+--------------------------------------------------------------------------------
+Transport: HTTPS-only on the host port (8443 or 8000). Rationale S.3 C-1.
+Certificate: mkcert (small, Windows-friendly) private CA:
+ 1. On host (admin once): mkcert -install (adds root CA to host trust), then
+    issue cert with SANs = host LAN IPv4 + chosen hostname (e.g. mizanify
+    or mizanify.local). Store cert/key in <data-dir>\tls\ with key ACL'd to
+    the operator account. Uvicorn launched with --ssl-certfile/--ssl-keyfile
+    (supported by uvicorn[standard] already in requirements.txt:2).
+ 2. Per client device (admin once per device, gate G3): install mkcert
+    rootCA.pem into Trusted Root Certification Authorities. Without this,
+    browsers warn - the demo must treat any warning as FAIL (T14).
+Alternatives considered: Caddy as a front reverse proxy (adds a second
+binary/process and its own CA distribution story - viable but heavier than
+uvicorn-native TLS for one host); self-signed cert per device (browser
+warning training - REJECTED for the acceptance test); Let's Encrypt/public
+CA (requires internet DNS - violates LAN-only constraint).
+Naming: give the host a DHCP reservation and add a client hosts-file entry
+`<lan-ip>  mizanify` (or router local DNS if available). Do NOT rely on
+`.local` mDNS resolution consistency across Windows/Android endpoints.
+Firewall (gate G2, admin once on host): inbound allow rule, Private profile
+only, TCP <chosen port>, remote scope = local subnet if the rule template
+supports it; no rule for 5173/8012 (dev ports stay loopback-only).
+Plain-HTTP exception: NONE for credential-bearing traffic. If HTTPS setup
+slips, the fallback is loopback-only demo at the host keyboard (current
+DEMO-002 mode), NOT HTTP-over-LAN with synthetic-but-real-looking flows.
+CORS after same-origin move: leave allow_origins as-is (localhost:5173 for
+dev) - same-origin requests need no CORS; do not widen origins for the demo.
+
+--------------------------------------------------------------------------------
+7. WINDOWS PACKAGING RECOMMENDATION
+--------------------------------------------------------------------------------
+Recommendation: PyInstaller ONEDIR (one-folder), launched by a PowerShell
+guard script; NOT one-file, NOT a Windows Service for the demo.
+- Why PyInstaller fits: pure-Python dependencies + two native wheels
+  (cryptography via python-jose, bcrypt via passlib) and pysqlite (stdlib)
+  are all PyInstaller-supported; uvicorn[standard] extras included.
+  One-folder avoids one-file's temp-extraction AV/startup penalties and
+  lets the operator inspect/replace dist\ assets and logs easily.
+- Slim demo build profile (Phase 4): a dedicated requirements-demo.txt
+  WITHOUT pytest, openai, google-generativeai (deprecated) - keep
+  google-genai only if AI is ever enabled; LAN demo runs AI_ENABLED=false
+  so AI deps can be excluded entirely, shrinking the frozen surface. Pin
+  bcrypt explicitly (M-4) and smoke-test hash/verify inside the frozen app.
+- Data outside the exe (mandatory): the exe lives in a zip-extracted folder
+  (user-writable, e.g. C:\MIZANIFY-LAN\ or %LOCALAPPDATA%\MIZANIFY) with a
+  sibling WORKING data dir (env var MIZANIFY_DATA_DIR or ./data next to the
+  exe when extracted to a writable path; NEVER C:\Program Files for the
+  demo): mizanify_demo.db(+wal), secret.txt (first-run random 64-hex,
+  ACL = operator only), tls\, logs\, backups\. Launcher sets CWD/data-dir
+  explicitly because config.py:48 env_file ".env" and main.py:48-51 log path
+  are CWD/package-relative (F12).
+- Run without admin: YES for the app itself (user-writable folder, port
+  8000/8443 needs no elevation on Windows). Admin is needed ONCE for the
+  firewall rule (G2) and once per machine for CA trust (G3) - both are
+  documented one-time operator steps, not per-run requirements.
+- Optional later step: Inno Setup installer (.iss) wrapping the onedir +
+  shortcuts + firewall-rule prompt. Defer until after the manual zip demo
+  passes S.9; packaging polish is not on the critical path.
+- Frontend bundling: `npm run build` output (dist\) shipped AS-IS inside
+  the onedir tree (assets\dist) and served by FastAPI (Phase 1 mount);
+  rebuild only via the Phase-1 relative-base build. No Node required on
+  client devices or on the demo host at runtime.
+
+--------------------------------------------------------------------------------
+8. IMPLEMENTATION PHASES AND DEPENDENCIES
+--------------------------------------------------------------------------------
+Phase 0 - Approvals (owner gates, S.10): G1 synthetic-only LAN scope;
+  G2 firewall rule creation; G3 per-device CA trust installs; G4 session.py
+  WAL/busy_timeout config change; G5 PostgreSQL pilot gate acknowledged.
+Phase 1 - Same-origin serving (source change): relative API base build;
+  FastAPI StaticFiles mount + SPA fallback excluding /api; verify API 404
+  JSON + deep-link routes (/population/overview etc.) reload correctly.
+  Depends on: G1. Unblocks: everything LAN.
+Phase 2 - DB & launcher hardening (config + scripts):
+  session.py connect-event pragmas (WAL, busy_timeout=5000,
+  synchronous=NORMAL); single-worker enforcement; LAN launcher guard script
+  (fail-closed DB path assert, production env profile, SECRET_KEY load);
+  backup/restore scripts + runbook. Depends on: G4. Uses DEMO-002 seed path
+  on a FRESH data-dir DB (never copied prod files, S.4).
+Phase 3 - HTTPS (ops): mkcert CA on host, cert for LAN IP+hostname, uvicorn
+  TLS flags in launcher, client CA installs + hosts entries. Depends on:
+  G2, G3, Phase 1 (single origin simplifies SANs).
+Phase 4 - Packaging: PyInstaller spec (onedir, slim demo requirements,
+  include dist assets + collect cryptography/bcrypt submodules), zip bundle
+  + first-run secret provisioning + operator runbook + DEMO-002-style dry
+  run of S.9 on the host alone. Depends on: Phases 1-3.
+Phase 5 - Multi-device acceptance: execute S.9 matrix on the real LAN with
+  >=2 client devices; fix-forward only via new approved tasks; go/no-go
+  recorded. Depends on: Phase 4.
+Out of scope for LAN-001 and gated separately: production DB migration
+(POP-004 B1), PostgreSQL pilot (G5), real beneficiary data (C-1/G1),
+internet exposure, Windows Service/auto-start, installer polish.
+
+--------------------------------------------------------------------------------
+9. MULTI-DEVICE ACCEPTANCE TEST MATRIX (proposed; none executed in LAN-001)
+--------------------------------------------------------------------------------
+Env for all: packaged build (Phase 4) on host, fresh seeded demo DB (Phase 2),
+HTTPS (Phase 3). Evidence = screenshots/logs/db hash where noted. All must
+PASS before mentor demo; T6/T7/T14 are go/no-go.
+ T1  Host start/stop clean: launcher starts, /api/v1/ health + SPA 200 over
+     HTTPS; Ctrl+C stops; port freed; restart works; no orphan process.
+ T2  Two client devices connect simultaneously: Device A + Device B load
+     https://mizanify:8000, no warnings, SPA interactive on both.
+ T3  Role logins per device: beneficiary (A), case_worker (B), supervisor
+     (A after logout) - each lands on correct role home; 60-min session ok.
+ T4  Core workflow cross-device: B(beneficiary) submits request -> A
+     (supervisor) assigns to caseworker -> caseworker status/note ->
+     beneficiary responds -> assessment -> supervisor review/close ->
+     timeline complete (mirrors DEMO-002 API 21/21 over the real UI).
+ T5  Tenant isolation: second-org/demo-B account (seeded) on Device B gets
+     404s for Device A's case (pattern of test_e2e_integration cross-org).
+ T6  Concurrent case updates: caseworker + supervisor edit status/note on
+     the SAME case from A and B within seconds; expect no 500/lock errors
+     (WAL+busy_timeout), final state consistent; repeat x10.
+ T7  Database-lock recovery: if any "database is locked" surfaces, retry
+     once succeeds and no partial write (check timeline/audit coherence);
+     log frequency - >0 occurrences triggers Phase-2 tuning review.
+ T8  Host restart persistence: kill + restart host app mid-demo; DB intact,
+     tokens still valid (persistent SECRET_KEY), closed case still closed.
+ T9  Backup & restore: backup while stopped; corrupt-free restore into a
+     renamed DB file; app starts; seeded accounts log in; hash matches S.4
+     method (SHA256 recorded).
+ T10 Client disconnect/reconnect: close B's browser/Wi-Fi mid-edit, reconnect;
+     session resumes without data loss; no duplicate request created.
+ T11 Outside-LAN blocked: attempt connection from a non-LAN interface
+     (e.g. mobile data / guest Wi-Fi not on the demo SSID) - must fail
+     (firewall scope/profile) while LAN devices succeed (T2 evidence).
+ T12 Loopback dev ports closed: host 5173/8012 not listening in packaged
+     mode; only the HTTPS demo port is open (netstat evidence).
+ T13 Docs locked: https://mizanify:8000/docs returns 404 in demo profile
+     (DEBUG=false, ENVIRONMENT=production).
+ T14 HTTPS trust: both devices show valid chain to the mkcert root, correct
+     SAN (IP/hostname), no browser warnings; cert expiry > demo date.
+ T15 Wrong-DB guard: launcher pointed (temporarily, in a COPY of the bundle)
+     at a wrong DATABASE_URL refuses to start with a clear message and
+     writes nothing (fail-closed proof, Phase 2 acceptance).
+
+--------------------------------------------------------------------------------
+10. EXPLICIT BLOCKERS AND APPROVAL GATES
+--------------------------------------------------------------------------------
+Blockers to "run multi-device today" (engineering, Phases 1-3 resolve):
+ B1 Frontend absolute localhost API URL (H-1/F2) - clients cannot reach host.
+ B2 Backend serves no SPA (F1) - no same-origin origin to point clients at.
+ B3 No TLS (C-1/F3) - credential/PII exposure over LAN; blocks any
+    non-loopback use beyond synthetic placeholder flows.
+ B4 CORS dev-only origins (F8) - moot after B1/B2 same-origin move.
+ B5 SQLite defaults (H-4/F5) - lock risk under concurrent demo edits.
+ B6 No packaging/launcher for LAN (F12) - manual uvicorn+vite operation is
+    single-operator loopback only (DEMO-002 mode).
+Approval gates (owner/admin actions required before implementation):
+ G1 Confirm SYNTHETIC-DATA-ONLY LAN demo scope (no real beneficiary records
+    on the LAN build/DB - ties to C-1; violating this invalidates the
+    SQLite/HTTP risk acceptance).
+ G2 Authorize Windows Firewall inbound rule on the host (Private profile,
+    demo port only) - admin required; LAN-001 made no firewall changes.
+ G3 Authorize installing the mkcert root CA on each client device (admin
+    per device) + hosts-file/DHCP-reservation naming. No CA, no HTTPS trust.
+ G4 Approve session.py pragma change (WAL + busy_timeout) and the Phase-1
+    same-origin source changes as a separate implementation task.
+ G5 Acknowledge PostgreSQL is REQUIRED before any real-data multi-user
+    pilot; LAN demo SQLite approval does NOT extend to pilot data.
+ G6 Custody of the host SECRET_KEY + TLS key (data-dir files): who generates
+    them, who may copy them, and that they never enter reports/screenshots.
+Also carried (unchanged by LAN-001): production DB migration remains
+unauthorized (POP-004 B1); protected DBs backend\mizanify.db /
+backend\manual_test.db were not accessed in this audit; DEMO-002 isolated
+DB remains the only demo database precedent.
+
+CLASSIFICATION: READY WITH LIMITATIONS
+Justification: the codebase is well-suited to the target shape - a single
+FastAPI process can serve API+SPA same-origin (F1 is additive), auth/RBAC/
+tenant isolation are server-enforced and test-proven, and a fresh SQLite
+demo DB via create_all is an established safe path (DEMO-002). Limitations:
+multi-device access does not work today (B1/B2), transport is plaintext
+(B3/C-1), concurrency hardening and packaging do not exist (B5/B6), and each
+needs the S.10 gates (firewall, CA trust, secret custody, synthetic-only
+scope) before implementation. With Phases 1-4 executed and the S.9 matrix
+passing (esp. T6/T7 concurrency and T14 HTTPS trust), the LAN demo is
+deliverable; a real-data pilot additionally requires PostgreSQL (G5).
+STOP after this audit. No services were started, no files were modified
+(other than this required report), and no tests above were executed.
+================================================================================

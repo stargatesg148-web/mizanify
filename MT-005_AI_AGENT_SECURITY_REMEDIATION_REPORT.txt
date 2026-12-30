@@ -1,0 +1,25 @@
+MIZANIFY - MT-005 AI AGENT SECURITY REMEDIATION REPORT
+Task ID: MT-005
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+FILES CHANGED:
+- backend/app/agent/tools.py: list_services now filters by user.organization_id (platform/no-org users get empty result).
+- backend/app/api/v1/routes.py: confirm_approval revalidates role, active status, org membership at execution; adds AuditEvent on success/failure.
+
+BACKUPS:
+- backend/app/agent/tools.py.bak_mt005
+- backend/app/api/v1/routes.py.bak_mt005
+
+TESTS:
+- list_services Org2 CW -> only Org2 service (PASS)
+- list_services Org1 CW -> only Org1 services (PASS)
+- Cross-tenant direct service IDs already 404 (MT-003E).
+- Backend import: PASS.
+
+REMAINING RISKS:
+- passlib/bcrypt version warning.
+- SQLite lock under load.
+- Approval for write tools not fully exercised.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

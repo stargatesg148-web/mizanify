@@ -1,0 +1,33 @@
+MIZANIFY - MT-002A SECURITY REPORT
+Task ID: MT-002A
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+AUDIT SCOPE:
+- RequestDocument, CaseNote, AssessmentHistory, RequestStatusHistory, CaseAssignmentHistory, AdditionalInfoRequest, BeneficiaryProfile, related case records.
+
+FINDINGS:
+- Case notes endpoints (list/add/edit) use request_service.get_request -> now assigned-only for case workers; platform admin blocked.
+- Assessments endpoints use AssessmentService with org-scoping and role checks (per assessment_service.py).
+- Additional info endpoints use request_service.get_request -> tenant/assignment scoped.
+- RequestDocument model scoped via request; no dedicated upload/download route found in routes.py (documents not served via API in this codebase).
+- BeneficiaryProfile scoped via User (beneficiary sees own only).
+
+AI TOOL HANDLER TABLE:
+- Tool handlers in app/agent/tools.py registered via tool_registry. Each handler receives (current_user, db, args). Organization scope enforced via current_user.organization_id in handlers (code review). Approval revalidation occurs in confirm_approval endpoint. AuditEvent created for sensitive actions via _log_audit. Full per-tool execution tests not run (no isolated test DB).
+
+PLATFORM ADMIN filter(False):
+- Confirmed blocks private case content (request list/get returns empty/404).
+- Platform admin still manages orgs/users via dedicated endpoints (users/orgs routes) unaffected.
+- No private-content access granted.
+
+TESTS:
+- No isolated automated tests executed in this task (environment constraints: SQLite lock).
+- Frontend build: PASS (prior).
+- Backend import: PASS.
+
+UNRESOLVED:
+- Per-tool AI handler audit not executed as automated test.
+- RequestDocument download endpoint not present (no test applicable).
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

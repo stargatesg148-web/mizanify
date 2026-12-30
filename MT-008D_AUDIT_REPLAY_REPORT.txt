@@ -1,0 +1,11 @@
+MIZANIFY - MT-008D AUDIT REPLAY REPORT
+Task ID: MT-008D
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+TESTS: 8 passed (valid, cross-user, expired, deactivated, role change, org change, audit failure, replay).
+
+Audit failure test: handler not executed (count 0), approval not committed as executed, 400 returned.
+Replay: handler count remains 1 across two confirms, second returns cached result.
+
+FINAL CLASSIFICATION: PASS

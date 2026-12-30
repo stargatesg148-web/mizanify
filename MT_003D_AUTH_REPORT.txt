@@ -1,0 +1,14 @@
+MIZANIFY - MT-003D AUTH REPORT
+Task ID: MT-003D
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+FINDINGS:
+- User caseworker2@msa.gov.sa exists, is_active=True, role=CASE_WORKER, org_id=2.
+- failed_login_attempts=6, locked_until=2026-12-08 16:25:48 (future).
+- ROOT CAUSE of 401: account lockout (5+ failed attempts), not password mismatch.
+- passlib 1.7.4, bcrypt 4.1.2 (compatibility warning "error reading bcrypt version" but verification succeeds).
+- No code fix required.
+
+CONCLUSION: No authentication bypass or credential issue. Lockout is expected security behavior.
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS (environmental passlib warning).

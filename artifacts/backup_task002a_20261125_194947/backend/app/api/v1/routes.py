@@ -1,0 +1,592 @@
+from datetime import datetime
+from typing import Optional, List
+from fastapi import APIRouter, Depends, HTTPException, status, Request
+from sqlalchemy.orm import Session
+from sqlalchemy import text
+from app.db.session import get_db
+from app.core.dependencies import get_current_user, get_current_active_user, require_roles, require_org_access
+from app.schemas import (
+    UserLogin, Token, UserCreate, UserUpdate, UserChangePassword, UserResponse,
+    OrganizationCreate, OrganizationUpdate, OrganizationResponse,
+    BeneficiaryProfileCreate, BeneficiaryProfileUpdate, BeneficiaryProfileResponse,
+    FamilyMemberCreate, FamilyMemberUpdate, FamilyMemberResponse,
+    ServiceCreate, ServiceUpdate, ServiceResponse,
+    AssistanceRequestCreate, AssistanceRequestUpdate, AssistanceRequestStatusUpdate,
+    AssistanceRequestAssign, AssistanceRequestResponse, AssistanceRequestDetail,
+    CaseNoteCreate, CaseNoteUpdate, CaseNoteResponse,
+    AdditionalInfoRequestCreate, AdditionalInfoRequestSubmit, AdditionalInfoRequestResponse,
+    NotificationResponse, HealthResponse, AIAnalysisRequest, AIAnalysisResponse,
+    PaginatedResponse
+)
+from app.services.auth_service import AuthService, UserService, OrganizationService
+from app.services.request_service import AssistanceRequestService
+from app.services.ai_service import ai_service
+from app.models import User, UserRole, RequestStatus, Service
+
+router = APIRouter()
+
+
+# Health check
+@router.get("/health", response_model=HealthResponse)
+def health_check(db: Session = Depends(get_db)):
+    try:
+        db.execute(text("SELECT 1"))
+        db_status = "connected"
+    except Exception:
+        db_status = "disconnected"
+    return HealthResponse(
+        status="ok",
+        version="1.0.0",
+        database=db_status,
+        ai_enabled=settings.AI_ENABLED,
+        ai_available=ai_service.is_available()
+    )
+
+
+# Authentication
+@router.post("/auth/login", response_model=Token)
+def login(credentials: UserLogin, request: Request, db: Session = Depends(get_db)):
+    auth_service = AuthService(db)
+    user = auth_service.authenticate_user(credentials.email, credentials.password)
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    tokens = auth_service.create_tokens(user)
+    
+    # Log audit
+    from app.models import AuditEvent
+    audit = AuditEvent(
+        user_id=user.id,
+        action="login",
+        resource_type="auth",
+        details=f"User logged in from {request.client.host}",
+        success=True
+    )
+    db.add(audit)
+    db.commit()
+    
+    return tokens
+
+
+@router.post("/auth/refresh", response_model=Token)
+def refresh_token(refresh_token: str, db: Session = Depends(get_db)):
+    auth_service = AuthService(db)
+    tokens = auth_service.refresh_tokens(refresh_token)
+    if not tokens:
+        raise HTTPException(status_code=401, detail="Invalid refresh token")
+    return tokens
+
+
+@router.post("/auth/logout")
+def logout(current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    from app.models import AuditEvent
+    audit = AuditEvent(
+        user_id=current_user.id,
+        action="logout",
+        resource_type="auth",
+        details="User logged out",
+        success=True
+    )
+    db.add(audit)
+    db.commit()
+    return {"message": "Logged out successfully"}
+
+
+@router.get("/auth/me", response_model=UserResponse)
+def get_current_user_info(current_user: User = Depends(get_current_active_user)):
+    return current_user
+
+
+@router.put("/auth/me", response_model=UserResponse)
+def update_current_user(user_data: UserUpdate, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    user_service = UserService(db)
+    updated = user_service.update_user(current_user.id, user_data, current_user)
+    return updated
+
+
+@router.put("/auth/me/password")
+def change_password(password_data: UserChangePassword, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    auth_service = AuthService(db)
+    if not auth_service.change_password(current_user, password_data.current_password, password_data.new_password):
+        raise HTTPException(status_code=400, detail="Current password is incorrect")
+    return {"message": "Password changed successfully"}
+
+
+# Users (Admin only)
+@router.post("/users", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+def create_user(user_data: UserCreate, current_user: User = Depends(require_roles(UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)), db: Session = Depends(get_db)):
+    user_service = UserService(db)
+    if current_user.role == UserRole.ORG_ADMIN:
+        user_data.organization_id = current_user.organization_id
+    try:
+        user = user_service.create_user(user_data, current_user)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return user
+
+
+@router.get("/users", response_model=PaginatedResponse)
+def list_users(
+    page: int = 1,
+    page_size: int = 20,
+    role: Optional[UserRole] = None,
+    is_active: Optional[bool] = None,
+    current_user: User = Depends(require_roles(UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)),
+    db: Session = Depends(get_db)
+):
+    user_service = UserService(db)
+    org_id = current_user.organization_id if current_user.role == UserRole.ORG_ADMIN else None
+    users, total = user_service.list_users(organization_id=org_id, role=role, is_active=is_active, page=page, page_size=page_size)
+    return PaginatedResponse(
+        items=[UserResponse.model_validate(user) for user in users],
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=(total + page_size - 1) // page_size
+    )
+
+
+@router.get("/users/{user_id}", response_model=UserResponse)
+def get_user(user_id: int, current_user: User = Depends(require_roles(UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)), db: Session = Depends(get_db)):
+    user_service = UserService(db)
+    user = user_service.get_user(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if current_user.role == UserRole.ORG_ADMIN and user.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    return user
+
+
+@router.put("/users/{user_id}", response_model=UserResponse)
+def update_user(user_id: int, user_data: UserUpdate, current_user: User = Depends(require_roles(UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)), db: Session = Depends(get_db)):
+    user_service = UserService(db)
+    user = user_service.get_user(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if current_user.role == UserRole.ORG_ADMIN and user.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    updated = user_service.update_user(user_id, user_data, current_user)
+    return updated
+
+
+@router.delete("/users/{user_id}")
+def deactivate_user(user_id: int, current_user: User = Depends(require_roles(UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)), db: Session = Depends(get_db)):
+    user_service = UserService(db)
+    user = user_service.get_user(user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    if current_user.role == UserRole.ORG_ADMIN and user.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    user_service.deactivate_user(user_id, current_user)
+    return {"message": "User deactivated"}
+
+
+# Organizations
+@router.post("/organizations", response_model=OrganizationResponse, status_code=status.HTTP_201_CREATED)
+def create_organization(org_data: OrganizationCreate, current_user: User = Depends(require_roles(UserRole.PLATFORM_ADMIN)), db: Session = Depends(get_db)):
+    org_service = OrganizationService(db)
+    try:
+        org = org_service.create_organization(org_data, current_user)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return org
+
+
+@router.get("/organizations", response_model=PaginatedResponse)
+def list_organizations(
+    page: int = 1,
+    page_size: int = 20,
+    is_active: Optional[bool] = None,
+    current_user: User = Depends(require_roles(UserRole.PLATFORM_ADMIN)),
+    db: Session = Depends(get_db)
+):
+    org_service = OrganizationService(db)
+    orgs, total = org_service.list_organizations(is_active=is_active, page=page, page_size=page_size)
+    return PaginatedResponse(
+        items=[OrganizationResponse.model_validate(org) for org in orgs],
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=(total + page_size - 1) // page_size
+    )
+
+
+@router.get("/organizations/{org_id}", response_model=OrganizationResponse)
+def get_organization(org_id: int, current_user: User = Depends(require_roles(UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)), db: Session = Depends(get_db)):
+    org_service = OrganizationService(db)
+    org = org_service.get_organization(org_id)
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if current_user.role == UserRole.ORG_ADMIN and org.id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    return org
+
+
+@router.put("/organizations/{org_id}", response_model=OrganizationResponse)
+def update_organization(org_id: int, org_data: OrganizationUpdate, current_user: User = Depends(require_roles(UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)), db: Session = Depends(get_db)):
+    org_service = OrganizationService(db)
+    org = org_service.get_organization(org_id)
+    if not org:
+        raise HTTPException(status_code=404, detail="Organization not found")
+    if current_user.role == UserRole.ORG_ADMIN and org.id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    updated = org_service.update_organization(org_id, org_data, current_user)
+    return updated
+
+
+# Beneficiary Profile
+@router.get("/beneficiary/profile", response_model=BeneficiaryProfileResponse)
+def get_beneficiary_profile(current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    if current_user.role != UserRole.BENEFICIARY:
+        raise HTTPException(status_code=403, detail="Only beneficiaries have profiles")
+    if not current_user.beneficiary_profile:
+        from app.models import BeneficiaryProfile
+        profile = BeneficiaryProfile(user_id=current_user.id)
+        db.add(profile)
+        db.commit()
+        db.refresh(profile)
+    return current_user.beneficiary_profile
+
+
+@router.put("/beneficiary/profile", response_model=BeneficiaryProfileResponse)
+def update_beneficiary_profile(profile_data: BeneficiaryProfileUpdate, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    if current_user.role != UserRole.BENEFICIARY:
+        raise HTTPException(status_code=403, detail="Only beneficiaries have profiles")
+    if not current_user.beneficiary_profile:
+        from app.models import BeneficiaryProfile
+        profile = BeneficiaryProfile(user_id=current_user.id)
+        db.add(profile)
+        db.commit()
+        db.refresh(current_user)
+    
+    update_data = profile_data.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(current_user.beneficiary_profile, field, value)
+    if profile_data.consent_given and not current_user.beneficiary_profile.consent_given:
+        current_user.beneficiary_profile.consent_date = datetime.utcnow()
+    current_user.beneficiary_profile.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(current_user.beneficiary_profile)
+    return current_user.beneficiary_profile
+
+
+# Family Members
+@router.get("/beneficiary/family", response_model=List[FamilyMemberResponse])
+def list_family_members(current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    if current_user.role != UserRole.BENEFICIARY:
+        raise HTTPException(status_code=403, detail="Only beneficiaries can manage family members")
+    return current_user.family_members
+
+
+@router.post("/beneficiary/family", response_model=FamilyMemberResponse, status_code=status.HTTP_201_CREATED)
+def create_family_member(member_data: FamilyMemberCreate, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    if current_user.role != UserRole.BENEFICIARY:
+        raise HTTPException(status_code=403, detail="Only beneficiaries can manage family members")
+    from app.models import FamilyMember
+    member = FamilyMember(user_id=current_user.id, **member_data.model_dump())
+    db.add(member)
+    db.commit()
+    db.refresh(member)
+    return member
+
+
+@router.put("/beneficiary/family/{member_id}", response_model=FamilyMemberResponse)
+def update_family_member(member_id: int, member_data: FamilyMemberUpdate, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    if current_user.role != UserRole.BENEFICIARY:
+        raise HTTPException(status_code=403, detail="Only beneficiaries can manage family members")
+    member = db.query(FamilyMember).filter(FamilyMember.id == member_id, FamilyMember.user_id == current_user.id).first()
+    if not member:
+        raise HTTPException(status_code=404, detail="Family member not found")
+    update_data = member_data.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(member, field, value)
+    member.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(member)
+    return member
+
+
+@router.delete("/beneficiary/family/{member_id}")
+def delete_family_member(member_id: int, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    if current_user.role != UserRole.BENEFICIARY:
+        raise HTTPException(status_code=403, detail="Only beneficiaries can manage family members")
+    member = db.query(FamilyMember).filter(FamilyMember.id == member_id, FamilyMember.user_id == current_user.id).first()
+    if not member:
+        raise HTTPException(status_code=404, detail="Family member not found")
+    db.delete(member)
+    db.commit()
+    return {"message": "Family member deleted"}
+
+
+# Services
+@router.post("/services", response_model=ServiceResponse, status_code=status.HTTP_201_CREATED)
+def create_service(service_data: ServiceCreate, current_user: User = Depends(require_roles(UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)), db: Session = Depends(get_db)):
+    if current_user.role == UserRole.ORG_ADMIN and service_data.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Cannot create services for other organizations")
+    from app.models import Service
+    service = Service(**service_data.model_dump())
+    db.add(service)
+    db.commit()
+    db.refresh(service)
+    return service
+
+
+@router.get("/services", response_model=List[ServiceResponse])
+def list_services(
+    organization_id: Optional[int] = None,
+    is_active: Optional[bool] = True,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    query = db.query(Service)
+    if current_user.role == UserRole.BENEFICIARY:
+        query = query.filter(Service.organization_id == current_user.organization_id, Service.is_active == True)
+    elif current_user.role in [UserRole.CASE_WORKER, UserRole.SUPERVISOR, UserRole.ORG_ADMIN]:
+        query = query.filter(Service.organization_id == current_user.organization_id)
+    if organization_id and current_user.role == UserRole.PLATFORM_ADMIN:
+        query = query.filter(Service.organization_id == organization_id)
+    if is_active is not None:
+        query = query.filter(Service.is_active == is_active)
+    return query.all()
+
+
+@router.get("/services/{service_id}", response_model=ServiceResponse)
+def get_service(service_id: int, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    service = db.query(Service).filter(Service.id == service_id).first()
+    if not service:
+        raise HTTPException(status_code=404, detail="Service not found")
+    if current_user.role != UserRole.PLATFORM_ADMIN and service.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    return service
+
+
+@router.put("/services/{service_id}", response_model=ServiceResponse)
+def update_service(service_id: int, service_data: ServiceUpdate, current_user: User = Depends(require_roles(UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)), db: Session = Depends(get_db)):
+    service = db.query(Service).filter(Service.id == service_id).first()
+    if not service:
+        raise HTTPException(status_code=404, detail="Service not found")
+    if current_user.role == UserRole.ORG_ADMIN and service.organization_id != current_user.organization_id:
+        raise HTTPException(status_code=403, detail="Not authorized")
+    update_data = service_data.model_dump(exclude_unset=True)
+    for field, value in update_data.items():
+        setattr(service, field, value)
+    service.updated_at = datetime.utcnow()
+    db.commit()
+    db.refresh(service)
+    return service
+
+
+# Beneficiaries (for org staff)
+@router.get("/beneficiaries", response_model=PaginatedResponse)
+def list_beneficiaries(
+    page: int = 1,
+    page_size: int = 20,
+    current_user: User = Depends(require_roles(UserRole.CASE_WORKER, UserRole.SUPERVISOR, UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)),
+    db: Session = Depends(get_db)
+):
+    from app.models import BeneficiaryProfile, User
+    query = db.query(BeneficiaryProfile).join(User, BeneficiaryProfile.user_id == User.id)
+    if current_user.role != UserRole.PLATFORM_ADMIN:
+        query = query.filter(User.organization_id == current_user.organization_id)
+    total = query.count()
+    beneficiaries = query.offset((page - 1) * page_size).limit(page_size).all()
+    return PaginatedResponse(
+        items=[BeneficiaryProfileResponse.model_validate(b) for b in beneficiaries],
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=(total + page_size - 1) // page_size
+    )
+
+
+# Assistance Requests
+@router.post("/requests", response_model=AssistanceRequestResponse, status_code=status.HTTP_201_CREATED)
+def create_request(request_data: AssistanceRequestCreate, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    if current_user.role != UserRole.BENEFICIARY:
+        raise HTTPException(status_code=403, detail="Only beneficiaries can create requests")
+    request_service = AssistanceRequestService(db)
+    try:
+        request = request_service.create_request(request_data, current_user)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return request
+
+
+@router.get("/requests", response_model=PaginatedResponse)
+def list_requests(
+    page: int = 1,
+    page_size: int = 20,
+    status: Optional[RequestStatus] = None,
+    current_user: User = Depends(get_current_active_user),
+    db: Session = Depends(get_db)
+):
+    request_service = AssistanceRequestService(db)
+    requests, total = request_service.list_requests(current_user, status=status, page=page, page_size=page_size)
+    return PaginatedResponse(
+        items=[AssistanceRequestResponse.model_validate(req) for req in requests],
+        total=total,
+        page=page,
+        page_size=page_size,
+        total_pages=(total + page_size - 1) // page_size
+    )
+
+
+@router.get("/requests/{request_id}", response_model=AssistanceRequestDetail)
+def get_request(request_id: int, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    request_service = AssistanceRequestService(db)
+    request = request_service.get_request(request_id, current_user)
+    if not request:
+        raise HTTPException(status_code=404, detail="Request not found or access denied")
+    return request
+
+
+@router.put("/requests/{request_id}", response_model=AssistanceRequestResponse)
+def update_request(request_id: int, request_data: AssistanceRequestUpdate, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    request_service = AssistanceRequestService(db)
+    request = request_service.update_request(request_id, request_data, current_user)
+    if not request:
+        raise HTTPException(status_code=404, detail="Request not found or access denied")
+    return request
+
+
+@router.post("/requests/{request_id}/submit", response_model=AssistanceRequestResponse)
+def submit_request(request_id: int, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    request_service = AssistanceRequestService(db)
+    request = request_service.submit_request(request_id, current_user)
+    if not request:
+        raise HTTPException(status_code=404, detail="Request not found or access denied")
+    return request
+
+
+@router.put("/requests/{request_id}/status", response_model=AssistanceRequestResponse)
+def update_request_status(request_id: int, status_update: AssistanceRequestStatusUpdate, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    request_service = AssistanceRequestService(db)
+    request = request_service.update_status(request_id, status_update, current_user)
+    if not request:
+        raise HTTPException(status_code=404, detail="Request not found or access denied")
+    return request
+
+
+@router.put("/requests/{request_id}/assign", response_model=AssistanceRequestResponse)
+def assign_request(request_id: int, assign_data: AssistanceRequestAssign, current_user: User = Depends(require_roles(UserRole.SUPERVISOR, UserRole.ORG_ADMIN, UserRole.PLATFORM_ADMIN)), db: Session = Depends(get_db)):
+    request_service = AssistanceRequestService(db)
+    try:
+        request = request_service.assign_worker(request_id, assign_data, current_user)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if not request:
+        raise HTTPException(status_code=404, detail="Request not found or access denied")
+    return request
+
+
+# Case Notes
+@router.post("/requests/{request_id}/notes", response_model=CaseNoteResponse, status_code=status.HTTP_201_CREATED)
+def add_case_note(request_id: int, note_data: CaseNoteCreate, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    request_service = AssistanceRequestService(db)
+    note = request_service.add_case_note(request_id, note_data, current_user)
+    if not note:
+        raise HTTPException(status_code=404, detail="Request not found or access denied")
+    return note
+
+
+@router.get("/requests/{request_id}/notes", response_model=List[CaseNoteResponse])
+def list_case_notes(request_id: int, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    request_service = AssistanceRequestService(db)
+    request = request_service.get_request(request_id, current_user)
+    if not request:
+        raise HTTPException(status_code=404, detail="Request not found or access denied")
+    # Filter internal notes for beneficiaries
+    if current_user.role == UserRole.BENEFICIARY:
+        return [n for n in request.case_notes if not n.is_internal]
+    return request.case_notes
+
+
+# Additional Info Requests
+@router.post("/requests/{request_id}/additional-info", response_model=AdditionalInfoRequestResponse, status_code=status.HTTP_201_CREATED)
+def request_additional_info(request_id: int, info_data: AdditionalInfoRequestCreate, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    request_service = AssistanceRequestService(db)
+    info_req = request_service.request_additional_info(request_id, info_data, current_user)
+    if not info_req:
+        raise HTTPException(status_code=404, detail="Request not found or access denied")
+    return info_req
+
+
+@router.put("/additional-info/{info_id}/respond", response_model=AdditionalInfoRequestResponse)
+def respond_additional_info(info_id: int, submit_data: AdditionalInfoRequestSubmit, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    request_service = AssistanceRequestService(db)
+    info_req = request_service.submit_additional_info(info_id, submit_data, current_user)
+    if not info_req:
+        raise HTTPException(status_code=404, detail="Additional info request not found or access denied")
+    return info_req
+
+
+# Notifications
+@router.get("/notifications", response_model=List[NotificationResponse])
+def list_notifications(current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    from app.models import Notification
+    return db.query(Notification).filter(Notification.user_id == current_user.id).order_by(Notification.created_at.desc()).limit(50).all()
+
+
+@router.put("/notifications/{notification_id}/read")
+def mark_notification_read(notification_id: int, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    from app.models import Notification
+    notification = db.query(Notification).filter(Notification.id == notification_id, Notification.user_id == current_user.id).first()
+    if not notification:
+        raise HTTPException(status_code=404, detail="Notification not found")
+    notification.is_read = True
+    notification.read_at = datetime.utcnow()
+    db.commit()
+    return {"message": "Notification marked as read"}
+
+
+# AI Analysis
+@router.get("/ai/status")
+def ai_status():
+    return ai_service.get_status()
+
+
+@router.post("/ai/analyze", response_model=AIAnalysisResponse)
+def analyze_request(analysis_request: AIAnalysisRequest, current_user: User = Depends(get_current_active_user), db: Session = Depends(get_db)):
+    if current_user.role == UserRole.BENEFICIARY:
+        raise HTTPException(status_code=403, detail="Beneficiaries cannot trigger AI analysis")
+    
+    request_service = AssistanceRequestService(db)
+    request = request_service.get_request(analysis_request.request_id, current_user)
+    if not request:
+        raise HTTPException(status_code=404, detail="Request not found or access denied")
+    
+    # Prepare data for analysis
+    beneficiary = request.beneficiary
+    profile = beneficiary.beneficiary_profile
+    service = request.service
+    
+    request_data = {
+        "request_number": request.request_number,
+        "service_name": service.name,
+        "need_description": request.need_description,
+        "additional_info": request.additional_info,
+        "household_size": profile.household_size if profile else 1,
+        "monthly_income": profile.monthly_income if profile else None,
+        "housing_type": profile.housing_type if profile else None,
+        "has_disability": profile.has_disability if profile else False,
+        "medical_conditions": profile.medical_conditions if profile else None,
+        "special_circumstances": profile.special_circumstances if profile else None,
+    }
+    
+    result = ai_service.analyze_request(request_data)
+    
+    # Store AI results on request
+    request.ai_summary = result.summary
+    request.ai_priority = result.proposed_priority
+    request.ai_uncertainty = result.uncertainty_level
+    request.ai_flags = str(result.needs_human_review)
+    db.commit()
+    
+    return AIAnalysisResponse(**result.to_dict())
+
+
+# Import settings
+from app.core.config import settings

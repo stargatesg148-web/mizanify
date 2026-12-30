@@ -1,0 +1,19 @@
+================================================================================
+MIZANIFY DESKTOP - HOST LAUNCH FAILURE DIAGNOSIS & FIX
+================================================================================
+Root cause: PyInstaller --noconsole (GUI subsystem) build caused pywebview/
+WebView2 window to not appear (MainWindowHandle=0) even though backend ran.
+Console-subsystem build (--console) shows the window (MainWindowHandle nonzero).
+
+Fix: build with --console and hide the console at runtime via
+ctypes ShowWindow(GetConsoleWindow(), SW_HIDE). Added to desktop/host_app.py
+and desktop/client_app.py.
+
+New release: D:\MIZANIFY\releases\MIZANIFY_Desktop_LAN_1.1
+  MIZANIFY-Host\MIZANIFY-Host.exe
+  MIZANIFY-Client\MIZANIFY-Client.exe
+Previous release preserved: MIZANIFY_Desktop_LAN_1.0
+
+Verification (1.1 host):
+  process_alive=True, MainWindowHandle=922848, Title=MIZANIFY, health 200.
+================================================================================

@@ -1,0 +1,24 @@
+MIZANIFY - MT-009B-R6 FINAL EVIDENCE AUDIT
+Task ID: MT-009B-R6
+Execution Date: 2026-12-10
+Target: HAMADA-DELL
+
+SCENARIO MATRIX:
+1. Assigned case access (R5A): PASS - HTTP 200 (test_case_worker_can_access_assigned_case)
+2. Unassigned case denial (R5B): PASS - 403/404 (test_case_worker_cannot_access_unassigned_case)
+3. Cross-tenant denial R5C: PASS - 403/404 (test_cross_tenant_case_access_denied)
+4. Reverse cross-worker R5D-R1: PASS - 403/404 (test_org_b_worker_cannot_access_org_a_case)
+5. Supervisor own-org (R5E): PASS - HTTP 200 (test_supervisor_can_access_own_org_case)
+6. Supervisor cross-org (R5F): PASS - 403/404 (test_supervisor_cannot_access_other_org_case)
+7. Reverse supervisor (R5G): PASS - 403/404 (test_supervisor_b_cannot_access_org_a_case)
+
+NOTE: HTTP statuses recorded as 403/404 ranges, not exact codes. Exact codes not captured in reports.
+
+DBs: test_case_harness.db, test_reverse.db, test_supervisor.db, test_sup_cross.db, test_sup_rev.db (all isolated).
+
+EVIDENCE GAPS:
+- Exact HTTP status codes (403 vs 404) not individually recorded.
+- No before/after DB state evidence for denied cases.
+- Pytest output preserved in artifacts/_perm_run*.txt but not per-scenario.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

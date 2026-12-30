@@ -1,0 +1,33 @@
+MIZANIFY - MT-004 AI AGENT SECURITY REPORT
+Task ID: MT-004
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+AI TOOL INVENTORY (10 tools):
+1. list_my_requests - READ_ONLY - all roles - scoped via request_service.list_requests
+2. get_request_status - READ_ONLY - all roles - scoped via get_request
+3. get_request_timeline - READ_ONLY - all roles - scoped via get_request
+4. list_services - READ_ONLY - all roles - NOT org-scoped: returns ALL active services across orgs (VULNERABILITY)
+5. get_notifications - READ_ONLY - all roles - user-scoped (OK)
+6. create_draft_request - REVERSIBLE_WRITE - beneficiary only - scoped via create_request
+7. update_draft_request - REVERSIBLE_WRITE - beneficiary only - scoped
+8. submit_draft_request - REVERSIBLE_WRITE - beneficiary only - scoped
+9. request_additional_info - REVERSIBLE_WRITE - staff - scoped via request_service
+10. assign_case - REVERSIBLE_WRITE - supervisor/org_admin/platform_admin - dummy handler (blocked by registry as write tool)
+
+VULNERABILITY CONFIRMED:
+- list_services AI tool returns all active services across organizations, bypassing tenant isolation. Cross-tenant service metadata exposure.
+
+ROLE/PERMISSION FINDINGS:
+- Tool registry.execute blocks all non-READ_ONLY tools (write/sensitive not allowed in this phase). So REVERSIBLE_WRITE tools cannot execute via registry.execute (returns error). They are only executable via approval flow (confirm_approval), which revalidates? confirm_approval calls tool.handler directly without role re-check beyond approval ownership. Potential gap: approval not re-checked for role/org at execution.
+
+APPROVAL VALIDATION:
+- confirm_approval checks approval belongs to current_user (user_id match). Checks expiry. Atomic claim pending->executing. Does NOT re-check that current_user still has the tool's allowed role or org scope at execution time. Potential stale approval issue.
+
+AUDIT LOGGING:
+- _log_audit called in request_service operations. AI tool executions via registry.execute do not create audit events. Approval confirm creates result but audit logging not explicitly added for tool execution. Gap.
+
+TESTS EXECUTED:
+- Code review + registry inspection. No isolated automated AI tool tests run (no dedicated test scripts).
+
+FINAL CLASSIFICATION: FAIL (confirmed cross-tenant exposure via list_services AI tool; approval revalidation gap).

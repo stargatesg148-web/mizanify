@@ -1,0 +1,162 @@
+================================================================================
+MIZANIFY - LAN-004 REPORT: Concurrent Request Number Collision Fix
+================================================================================
+Target/project : HAMADA-DELL / D:\MIZANIFY (Windows PowerShell 5.1)
+Scope honored  : limited fix + tests on isolated DBs only. No migration, no
+                 schema change, no LAN/TLS/firewall/bind change, no protected
+                 DB access (hash-only evidence in S.6), LAN demo DB not used
+                 as a test DB and never opened in this task, nothing deleted.
+Classification : PASS WITH LIMITATIONS (all LAN-004 tests A-D + HTTP probe
+                 pass; the only failures anywhere are 3 pre-existing,
+                 unchanged test_cases failures - see S.5/Test E)
+
+--------------------------------------------------------------------------------
+S.1 ROOT CAUSE (verified by code inspection + pre-fix test failures)
+--------------------------------------------------------------------------------
+Request creation path: POST /api/v1/requests (backend\app\api\v1\routes.py
+create_request) -> AssistanceRequestService.create_request
+(backend\app\services\request_service.py). Each request gets its own
+Session via get_db (per-request session, closed after the request).
+Number generation (request_service.py:23-28):
+    count = self.db.query(AssistanceRequest).count() + 1
+    return f"REQ-{year}-{count:06d}"
+The number is therefore count-derived, computed BEFORE insert/commit.
+Under concurrency, two sessions both read count=N and both choose
+REQ-<year>-(N+1); the first commit wins, the second violates the UNIQUE
+constraint on assistance_requests.request_number
+(backend\app\models\__init__.py:262) at commit -> IntegrityError.
+The pre-existing except IntegrityError handler in create_request only
+handled the idempotency-key replay case and re-raised everything else,
+surfacing HTTP 500 (exactly the LAN-003 observation: 3/4 concurrent
+creates OK, 1x HTTP 500 UNIQUE constraint failed: ...request_number).
+Confirmed pre-fix by the new regression suite: 3 failed
+(test_concurrent_creation_10, test_repeated_concurrency_5_rounds,
+test_collision_retry_recovers_and_session_usable), 2 passed
+(sequential format; persistent-collision-raises trivially pre-fix).
+
+--------------------------------------------------------------------------------
+S.2 FILES CHANGED
+--------------------------------------------------------------------------------
+1) backend\app\services\request_service.py (the fix, + `import time`)
+2) backend\tests\test_request_number_concurrency.py (NEW regression suite,
+   5 tests, runs on the conftest isolated temp DB like all suites)
+No other source/config files changed. Test-only artifacts live outside the
+project under %TEMP%\kilo\lan004_it\ (fresh HTTP test DB + local seed/probe
+scripts + local credentials file; no secrets printed anywhere).
+
+--------------------------------------------------------------------------------
+S.3 THE FIX (bounded, collision-specific retry - no schema change)
+--------------------------------------------------------------------------------
+create_request now wraps number-generation + insert + commit in a bounded
+loop (max 10 attempts):
+ - Each attempt generates a FRESH number (generate_request_number unchanged:
+   same REQ-{year}-{count:06d} format and count semantics) inside the new
+   transaction attempt.
+ - On IntegrityError: rollback() first (session restored to a clean state).
+   Then, in order:
+   (a) idempotency replay check (existing behavior preserved exactly);
+   (b) ONLY if the underlying DB error is the unique violation on
+       assistance_requests.request_number (matched on the orig message
+       containing that column + UNIQUE) and attempts remain: brief backoff
+       (0.05s x attempt, capped 0.5s) and retry.
+   (c) Anything else - including a persistent request_number collision
+       after 10 attempts - re-raises unchanged. Generic errors are never
+       swallowed or converted to success.
+ - Audit/notification after success use the final committed number.
+Why retry instead of a sequence table: a durable sequence would require a
+schema change/migration, which LAN-004 forbids (stop condition). The retry
+preserves format and behavior, is bounded, and is provably correct here
+because after rollback the count re-read includes all committed numbers.
+Note for a future PostgreSQL migration: the collision discriminator matches
+SQLite's message text; adapt it to the PG constraint name at that time.
+
+--------------------------------------------------------------------------------
+S.4 TEST RESULTS (all on fresh isolated DBs; LAN demo DB untouched)
+--------------------------------------------------------------------------------
+New suite tests\test_request_number_concurrency.py (post-fix): 5 passed.
+ Test A concurrent creation (service layer, 10 threads): PASS
+   - 10/10 succeeded, 10 distinct request_numbers, DB set == created set,
+     zero errors (pre-fix: failed).
+ Test B repeated concurrency (5 rounds x 10 threads): PASS
+   - 50/50 succeeded across rounds, 50 distinct numbers, none missing.
+   - Stability: A+B re-run twice more post-fix - PASS both times.
+ Test C sequential creation (10 sequential): PASS
+   - All match ^REQ-\d{4}-\d{6}$; suffixes exactly 1..10 on a fresh DB
+     (existing numbering format/behavior preserved).
+ Test D rollback/retry (deliberate collision, monkeypatched generator
+   returning an already-taken number on attempt 1): PASS
+   - create_request recovered, returned a different number, session usable
+     afterwards (subsequent query + DB state verified).
+ Test D2 persistent collision (generator always returns the taken number):
+   PASS - bounded attempts exhausted, IntegrityError propagates (not
+   swallowed, not infinite), DB row count unchanged, session usable after.
+HTTP probe (real uvicorn, loopback 127.0.0.1:8012, FRESH isolated DB
+%TEMP%\kilo\lan004_it\lan004_it.db seeded via create_all - NOT the LAN demo
+DB): login 200; 3 rounds x 10 concurrent POST /requests =
+ 30/30 HTTP 201, 30 distinct request_numbers, 0 HTTP 500, 0 missing.
+ Server stopped cleanly; port 8012 verified FREE afterwards.
+ (Owner's pre-existing processes on 8000/5173 were left untouched.)
+
+--------------------------------------------------------------------------------
+S.5 TEST E - REGRESSION
+--------------------------------------------------------------------------------
+Command: pytest tests/test_population_api.py tests/test_households.py
+         tests/test_cases.py tests/test_e2e_integration.py
+Result: 45 passed, 3 failed.
+ The 3 failures are the DOCUMENTED PRE-EXISTING test_cases failures
+ (test_internal_notes_hidden_from_beneficiary,
+  test_invalid_status_transition, test_internal_note_creation -
+  unassigned-caseworker 404 vs expected success; root-caused in POP-004
+  S.4.2, present in LAN-002-003 runs, unrelated to request numbering and
+  unchanged by this fix). No new failures: population_api, households and
+ the full E2E workflow (which creates requests) all pass.
+ Plus the dedicated LAN-004 suite above: 5/5.
+
+--------------------------------------------------------------------------------
+S.6 PROTECTED DATABASES - NOT OPENED OR MODIFIED
+--------------------------------------------------------------------------------
+backend\mizanify.db    BEFORE == AFTER
+  len 520192  SHA256 28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+backend\manual_test.db BEFORE == AFTER
+  len 655360  SHA256 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+Hash-only verification (file bytes hashed; DB contents never opened, read,
+or queried). The LAN demo DB (%TEMP%\MIZANIFY_LAN_DEMO\data) was not used
+or opened for LAN-004 tests. No migrations executed. No deletions anywhere.
+
+--------------------------------------------------------------------------------
+S.7 ROLLBACK (owner-executed if ever required)
+--------------------------------------------------------------------------------
+In backend\app\services\request_service.py: remove `import time`, and
+replace the retry-loop block in create_request with the original single-
+attempt block (generate number -> build AssistanceRequest -> add -> commit
+with the idempotency-only IntegrityError handler -> refresh). Then delete
+(owner action) backend\tests\test_request_number_concurrency.py. No DB
+rollback is needed: the fix changes no schema and no stored data formats;
+requests created with the fix remain valid under the original code.
+
+--------------------------------------------------------------------------------
+S.8 LIMITATIONS / NOTES
+--------------------------------------------------------------------------------
+ L1 Classification is PASS WITH LIMITATIONS solely because the Test E
+    regression run contains the 3 pre-existing, unrelated test_cases
+    failures (unchanged before/after). Every LAN-004-required test (A, B,
+    C, D, D2) and the HTTP concurrent probe passed fully.
+ L2 Count-based numbering semantics are intentionally preserved (per
+    requirement 4): numbers can have gaps after deletions/rollbacks and the
+    suffix is global-count-based across years/orgs. Changing that would be
+    a behavior/schema decision outside LAN-004.
+ L3 Collision detection matches SQLite's error message for the
+    request_number UNIQUE constraint; revisit if/when PostgreSQL is adopted.
+ L4 No other tests were skipped that LAN-004 required. Browser/UI testing
+    was not part of LAN-004 (creation path tested at service + HTTP level).
+
+CLASSIFICATION: PASS WITH LIMITATIONS
+Justification: the root cause (count+1 generation race) was proven pre-fix
+by failing tests, fixed with a bounded collision-only retry (rollback +
+regenerate, max 10 attempts, other errors propagate), and verified post-fix
+by service-level concurrency (10 threads, 5x10 repeated, twice re-run),
+sequential format checks, deterministic rollback/retry and bounded-raise
+tests, a 30/30 unique-number HTTP probe on a fresh isolated DB, and a
+regression run whose only failures are the 3 known pre-existing ones.
+STOP after this report. No LAN/HTTPS/EXE work performed under LAN-004.
+================================================================================

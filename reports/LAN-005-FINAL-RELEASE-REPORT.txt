@@ -1,0 +1,245 @@
+================================================================================
+MIZANIFY - LAN-005 FINAL RELEASE REPORT (Portable LAN Demo 1.0)
+================================================================================
+Target/project : HAMADA-DELL / D:\MIZANIFY (Windows PowerShell 5.1)
+Classification : PASS WITH LIMITATIONS
+                 (packaged build works and passes acceptance on this host
+                 over verified HTTPS; multi-device LAN steps that need the
+                 owner - Private profile, elevated firewall rule, CA trust
+                 on client PCs, second physical client - remain manual;
+                 see S.4/S.7. The ZIP exists and its SHA256 is verified.)
+
+--------------------------------------------------------------------------------
+S.1 RELEASE ARTIFACTS (exact paths, sizes, hashes)
+--------------------------------------------------------------------------------
+Staging folder : D:\MIZANIFY\releases\MIZANIFY_Portable_LAN_Demo_1.0\
+ZIP delivered  : D:\MIZANIFY\releases\MIZANIFY_Portable_LAN_Demo_1.0.zip
+ZIP size       : 51436950 bytes (246 entries)
+ZIP SHA256     : 9AF8F37A594F8964FBF18287BB8284AAB0D1ABE93CFA5909112C4B9769B7380D
+Executable     : app\MIZANIFY.exe (17891102 bytes, PyInstaller 6.22.3 ONEDIR,
+                 Python 3.14.8 runtime bundled - no Python/Node needed on host)
+Contents scan  : 0 entries matching *.db / *-wal / *-shm / secret.txt /
+                 credentials / *.key.pem / rootCA.key - NO secrets, NO demo
+                 DB, NO production/manual DB inside the ZIP. The only cert
+                 in the ZIP is client\rootCA.cer (PUBLIC root certificate).
+Key scripts    : Start-MIZANIFY.bat/.ps1, Stop-MIZANIFY.bat/.ps1,
+                 Backup-MIZANIFY.ps1, Restore-MIZANIFY.ps1,
+                 Add-FirewallRule.ps1 (owner-elevated, see S.3)
+Docs           : README_AR.txt, README_EN.txt, CLIENT_SETUP_AR.txt,
+                 CLIENT_SETUP_EN.txt, VERSION.txt (passwords NOT in docs)
+
+--------------------------------------------------------------------------------
+S.2 PHASE 1 PRE-RELEASE AUDIT RESULTS
+--------------------------------------------------------------------------------
+- LAN-002 same-origin serving, LAN-003 launcher/WAL/persistent-secret and
+  LAN-004 request-number retry verified present in code (retry loop at
+  request_service.py:84-90) and behaviorally re-proven in S.5 concurrency.
+- LAN demo DB (%TEMP%\MIZANIFY_LAN_DEMO\data\mizanify_lan_demo.db, 868352
+  bytes) confirmed fully separate from protected DBs by path; untouched by
+  LAN-005 (a NEW release data dir was created, S.3/S.6).
+- Known test_cases failures inspected and re-run: 17 passed, 3 failed -
+  test_internal_notes_hidden_from_beneficiary,
+  test_invalid_status_transition, test_internal_note_creation. Root cause
+  (POP-004): unassigned-caseworker action scoping returns 404 where the old
+  tests expect success. Per instructions these were NOT "fixed" by weakening
+  assignment/authorization semantics; the demo workflow assigns before
+  caseworker actions (as all acceptance probes do). Documented limitation.
+- No other genuine in-scope defects were changed in Phase 1 (no source
+  changes were needed for packaging beyond the new entry point, S.4).
+
+--------------------------------------------------------------------------------
+S.3 PHASE 2 - HTTPS AND LAN (what was done vs owner-required steps)
+--------------------------------------------------------------------------------
+Detected host state: hostname HAMADA-DELL; active LAN IPv4 192.168.10.155/24
+(Wi-Fi 2); network profile = PUBLIC; current shell NOT administrator.
+Consequences applied exactly as specified (bind LAN only on Private):
+- TLS generated with the already-installed python-cryptography (mkcert and
+  openssl are NOT installed; nothing was downloaded):
+  Root CA "MIZANIFY LAN Demo Root CA" (10-year) + server leaf for
+  HAMADA-DELL, SANs DNS:localhost, DNS:HAMADA-DELL, IP:127.0.0.1,
+  IP:192.168.10.155 (leaf valid to 2029-03-17).
+  Private keys exist ONLY in the host data dir
+  D:\MIZANIFY\releases\MIZANIFY_LAN_Data\tls\ (outside the ZIP).
+  Public root cert shipped as client\rootCA.cer. CA private key never
+  distributed. Host machine-store CA installation was NOT performed (needs
+  admin); acceptance instead verified chain+SANs with an explicit cafile,
+  and the browser path is covered by the client instructions (S.7).
+- Firewall rule: NOT added (requires elevation + Private profile; the agent
+  shell is non-admin and the profile is Public). Shipped instead:
+  Add-FirewallRule.ps1 - refuses non-elevated/Public, then adds ONE rule:
+  name "MIZANIFY LAN Demo HTTPS", Inbound Allow, TCP 8000, Private profile
+  only, RemoteAddress = active local subnet CIDR. Owner runs it elevated.
+- Bind: because the profile is Public, Start-MIZANIFY.ps1 deliberately bound
+  LOOPBACK ONLY (127.0.0.1) for acceptance and warned. On a Private profile
+  it binds the detected LAN IP only (not 0.0.0.0). No public exposure, no
+  port forwarding, Windows Firewall never disabled.
+
+--------------------------------------------------------------------------------
+S.4 PHASE 3 - PORTABLE BUILD (what was built)
+--------------------------------------------------------------------------------
+- New backend\run_packaged.py entry: subcommands serve (uvicorn single
+  worker, host/port/TLS from env, AI off, production profile), seed (fresh
+  LAN DB + synthetic accounts + host-local credentials file; idempotent),
+  backup/verify/restore (delegates to the LAN-003 guarded tools). Env/DB
+  path is resolved and fail-closed BEFORE app import; SECRET_KEY is loaded
+  from / generated into the data dir (never printed, never in the ZIP).
+- PyInstaller ONEDIR build succeeded first try (google/openai/pytest
+  excluded - AI is lazily imported and forced disabled; acceptance proves
+  the frozen app runs without them). Frontend dist (LAN-002 build, relative
+  /api/v1, zero localhost API strings) copied to app\frontend\dist and
+  served same-origin by the exe (FRONTEND_DIST_DIR set by the launcher).
+- Data separation: the shipped Start script defaults DataDir to a SIBLING
+  folder of the package (<parent>\MIZANIFY_LAN_Data) holding DB, secret,
+  credentials, tls/, logs/, backups/ - acceptance used
+  D:\MIZANIFY\releases\MIZANIFY_LAN_Data (outside the ZIP, keys outside).
+- Frozen seed smoke: MIZANIFY.exe seed exit 0 created the release demo DB
+  (868352 bytes) + secret.txt (64 chars, value never shown) + host-local
+  lan_credentials.txt. One start-script parse bug ($scheme:// variable
+  reference) was found by the guard test, fixed (${scheme}), and retested.
+
+--------------------------------------------------------------------------------
+S.5 PHASE 4 - ACCEPTANCE RESULTS (against the PACKAGED build)
+--------------------------------------------------------------------------------
+Packaged exe served https://127.0.0.1:8443 (loopback, TLS verified against
+the local root CA file - chain + SAN validated by the TLS stack):
+ Host/function (probe summary 29 PASS + 1 probe-bug retry PASS):
+  - HTTPS verified + SPA index 200; /login SPA fallback 200; bundle contains
+    RTL/LTR handling (visual browser check not automated - see L3).
+  - API docs disabled: /docs 404. Unknown API path: JSON 404.
+  - Login x4 roles (beneficiary/case_worker/supervisor/org_admin) 200.
+  - RBAC: beneficiary GET /persons 403; unauthenticated 401.
+    (Tenant cross-org isolation: proven by source suites test_e2e_integration
+    5/5 in LAN-002-004 runs; not re-seeded in the release DB - see L4.)
+  - Full workflow: create+submit (beneficiary) -> assign (supervisor) ->
+    under_verification + internal note + additional-info (caseworker) ->
+    respond (beneficiary) -> assessment create+submit -> supervisor review
+    -> under_human_review -> closed; timeline types verified complete.
+  - Population: locations list 200; create location 201 (after correcting a
+    probe payload missing the required `code` field - app behavior correct);
+    by-location report 200; add household member 201; households/me 200.
+  - Concurrent creation on packaged build: 10 parallel POST /requests ->
+    10x201, 10 distinct request_numbers, 0x500 (LAN-004 fix active in exe).
+  - Backup (packaged wrapper, app running): integrity ok,
+    SHA256 d881234abc9e3017b5b13e9a03542f64d10579fa6ee658dd0e9731dda660bb96
+    (868352 bytes) in releases\backups\.
+  - Stop script: clean stop, port freed. Restore script (stopped, expected
+    SHA256): hash match, previous DB archived (nothing deleted).
+  - Restart persistence: login 200 and closed request REQ-2026-000001 intact
+    after backup+restore+restart (persistent SECRET_KEY proven).
+  - DB path guard: Start script with preset DATABASE_URL pointing at the
+    protected path REFUSED exit 2 before starting (string compare only;
+    that DB was never opened).
+ Network (honest scope):
+  - Second PHYSICAL client PC: NOT AVAILABLE in this environment - multi-
+    device acceptance is therefore NOT claimed. Two-client simultaneity was
+    simulated logically (concurrent multi-session HTTP + 10-thread creates
+    over the packaged HTTPS server); disconnect/reconnect is covered by the
+    restart persistence test (stateless JWT sessions resume).
+  - Outside-subnet blocking: NOT testable from this host without the
+    firewall rule (owner step, S.7). The rule design (Private + subnet-only)
+    is ready to apply; verify per S.7 manual procedure.
+  - Browser trust without warnings: chain/SAN validated cryptographically
+    (cafile); per-client OS/browser trust install is the S.7 owner/client
+    step using the shipped public rootCA.cer. The CA private key was never
+    distributed.
+
+--------------------------------------------------------------------------------
+S.6 DATA LOCATIONS, START/STOP, BACKUP/RESTORE (exact steps)
+--------------------------------------------------------------------------------
+Release data (host-local, outside ZIP): D:\MIZANIFY\releases\MIZANIFY_LAN_Data\
+  mizanify_lan_demo.db, secret.txt, lan_credentials.txt (demo passwords,
+  host-only), tls\ (rootCA.key.pem, rootCA.cer, server.crt, server.key.pem),
+  logs\, backups\ (in D:\MIZANIFY\releases\backups\), app.pid while running.
+  The earlier LAN-003 demo data (%TEMP%\MIZANIFY_LAN_DEMO) was kept separate
+  and untouched by LAN-005.
+START (owner, on host): double-click Start-MIZANIFY.bat
+  - or: powershell -File .\Start-MIZANIFY.ps1 [-Port 8000]
+  - Binds LAN IP only if profile is Private; prints the https address.
+STOP: double-click Stop-MIZANIFY.bat (uses data\app.pid; clean, port freed).
+BACKUP: powershell -File .\Backup-MIZANIFY.ps1  (prints path + SHA256)
+RESTORE: Stop first, then
+  powershell -File .\Restore-MIZANIFY.ps1 -File <backup.db> -ExpectedSha256 <hash>
+DEMO ACCOUNTS (emails only here; passwords in host lan_credentials.txt):
+  demo.beneficiary@example.com / demo.caseworker@example.com /
+  demo.supervisor@example.com / demo.admin@example.com
+
+--------------------------------------------------------------------------------
+S.7 OWNER STEPS FOR REAL MULTI-DEVICE LAN USE (manual procedure)
+--------------------------------------------------------------------------------
+ 1. Settings > Network & internet > Wi-Fi > your network > profile = Private.
+ 2. PowerShell as Administrator: .\Add-FirewallRule.ps1
+    (verify: Get-NetFirewallRule -DisplayName "MIZANIFY LAN Demo HTTPS")
+ 3. Optional but recommended: reserve the host IP in the router (DHCP
+    reservation) so the printed address stays stable - or re-issue the cert
+    if the LAN IP changes (SANs are IP-bound).
+ 4. Start-MIZANIFY.bat; note the printed https://<LAN-IP>:8000 address.
+ 5. On EACH client PC: install trust for client\rootCA.cer per
+    CLIENT_SETUP_AR.txt / CLIENT_SETUP_EN.txt (Local Machine > Trusted Root
+    Certification Authorities; admin on that PC).
+ 6. Manual two-client acceptance: Client A logs in as beneficiary and submits
+    a request; Client B (supervisor) assigns it; caseworker updates it;
+    beneficiary responds; supervisor closes; check Timeline on both PCs;
+    confirm no certificate warnings on either; then from a device on a
+    DIFFERENT network (e.g. phone mobile data with Wi-Fi off) confirm the
+    address does NOT load. Record results against the LAN-001 S.9 matrix.
+
+--------------------------------------------------------------------------------
+S.8 KNOWN LIMITATIONS
+--------------------------------------------------------------------------------
+ L1 No second physical client was available: true multi-device acceptance
+    (two PCs, phone on/off LAN) is unverified - manual procedure in S.7.
+ L2 LAN bind + firewall rule pending owner action (Public profile +
+    non-elevated shell at build time). Until S.7 steps 1-2 are done the
+    package serves loopback only by design.
+ L3 No browser-automation click-through: SPA/RTL/LTR verified at HTTP/
+    bundle level; one manual browser rehearsal per S.7 step 6 recommended.
+ L4 Release DB seeds one organization only; cross-tenant isolation evidence
+    stands on the test suites (unchanged code paths, LAN-004 Test E).
+ L5 The 3 pre-existing test_cases failures remain (S.2) - demo script avoids
+    them by assigning before caseworker actions. AI is disabled in this
+    release; enabling it needs keys + the excluded google packages rebuilt.
+ L6 PostgreSQL + production migration remain prerequisites for any REAL-data
+    pilot (LAN-001 gate G5 / POP-004 B1) - not performed, not needed for the
+    synthetic LAN demo. SQLite remains single-host/single-writer by design.
+
+--------------------------------------------------------------------------------
+S.9 ROLLBACK
+--------------------------------------------------------------------------------
+Code rollback: delete backend\run_packaged.py (owner) - LAN-002/003/004
+source behavior is otherwise unchanged by LAN-005 except the shipped
+scripts/docs under releases\. Artifact rollback: delete the release folder
+and/or ZIP (owner); the host data dir MIZANIFY_LAN_Data and the earlier
+%TEMP%\MIZANIFY_LAN_DEMO data remain until the owner deletes them. Removing
+the firewall rule (if ever added): Remove-NetFirewallRule -DisplayName
+"MIZANIFY LAN Demo HTTPS" (elevated). Client trust removal: delete
+"MIZANIFY LAN Demo Root CA" from Trusted Root stores. No DB rollback needed.
+
+--------------------------------------------------------------------------------
+S.10 PROTECTION CONFIRMATION
+--------------------------------------------------------------------------------
+backend\mizanify.db    BEFORE == AFTER
+  len 520192  SHA256 28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+backend\manual_test.db BEFORE == AFTER
+  len 655360  SHA256 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+Protected DBs were never opened/modified (hash-only checks; the launcher
+guard refusal test compared path strings only). No migrations, no real
+data, no public exposure/port forwarding, no firewall changes, no cert
+installs on any machine by this agent, no unrelated processes stopped
+(owner's pre-existing 8000/5173 processes untouched; packaged acceptance
+used loopback 8443 and was stopped cleanly, port verified free).
+No secrets are printed in this report; CA/TLS private keys and SECRET_KEY
+exist only in the host data dir, outside the ZIP.
+
+CLASSIFICATION: PASS WITH LIMITATIONS
+Justification: the deliverable ZIP exists (S.1, SHA256 verified, zero
+secret/DB entries), the packaged ONEDIR build runs standalone (seed ->
+HTTPS serve -> full workflow -> population -> concurrency -> backup/
+restore -> restart persistence all pass against the exe), and protected
+DBs are untouched. Plain PASS is not claimed because true multi-device
+acceptance could not be executed here: the network profile is Public and
+the shell is non-elevated (LAN bind + firewall rule are owner steps with
+shipped scripts), no second physical client was available, and client CA
+trust on other PCs is a per-device installation step. Complete S.7 to
+finish LAN enablement, then execute the two-client manual acceptance.
+STOP after creating the release and this report.
+================================================================================

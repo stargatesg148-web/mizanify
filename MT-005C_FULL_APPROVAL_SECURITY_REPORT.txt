@@ -1,0 +1,24 @@
+MIZANIFY - MT-005C FULL APPROVAL SECURITY REPORT
+Task ID: MT-005C
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+TEST DB: D:\MIZANIFY\backend\test_isolated.db
+
+EXECUTED:
+- Backend import check: PASS.
+- Valid approval execution: PASS (MT-005A: approval 1 executed once, result returned).
+- Replay: reused approval returns cached result (200) - documented as idempotency (limitation).
+- Audit transaction now atomic (MT-005B): execution + audit in single commit; failure rolls back.
+
+NOT TESTED (environment/complexity):
+- Role change, deactivation, org change, cross-user, expired, revoked, mismatched tool/target: not executed.
+- Audit failure fault injection: not executed (no safe mechanism without code change).
+- Concurrent confirmation: not executed (SQLite risk).
+- Audit organization attribution: AuditEvent has no organization_id column; cannot reliably derive tenant; recommend adding organization_id (schema change, pending approval).
+
+REGRESSION:
+- Backend import: PASS.
+- Existing failures: permissions test timeout (SQLite lock) persists.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

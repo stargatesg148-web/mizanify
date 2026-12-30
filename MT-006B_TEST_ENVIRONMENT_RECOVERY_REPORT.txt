@@ -1,0 +1,22 @@
+MIZANIFY - MT-006B TEST ENVIRONMENT RECOVERY REPORT
+Task ID: MT-006B
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+SQLITE LOCK ROOT CAUSE:
+- Concurrent/rapid test requests against same SQLite file; sessions not closed promptly; backend hangs. Evidence: permissions test consistently hangs at "Org2 CaseWorker accessing Org1 services".
+
+ISOLATED DB CREATED:
+- D:\MIZANIFY\backend\test_unit.db (new, separate from test_isolated.db).
+
+PASSLIB/BCRYPT:
+- passlib 1.7.4, bcrypt 4.1.2.
+- get_password_hash + verify_password: verify=True (functional, despite __about__ warning).
+
+UNIT TESTS EXECUTED: 0 (no dedicated unit test files created; functional check only).
+
+REMAINING RISKS:
+- SQLite lock under load.
+- passlib/bcrypt compatibility warning.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

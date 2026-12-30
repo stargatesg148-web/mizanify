@@ -1,0 +1,9 @@
+MIZANIFY - MT-003D AUTH EVIDENCE
+Task ID: MT-003D
+Execution Date: 2026-12-08
+
+Commands:
+- User state query: failed_attempts=6, locked_until=future -> lockout.
+- passlib 1.7.4, bcrypt 4.1.2.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

@@ -1,0 +1,26 @@
+================================================================================
+MIZANIFY DESKTOP 1.7 - CLIENT CONNECTION FAILURE (FINAL ROOT CAUSE)
+================================================================================
+Root cause: PowerShell's Set-Content writes UTF-8 with BOM. client_app.load_config
+used encoding='utf-8', so json.load raised "Unexpected UTF-8 BOM", load_config
+returned {}, url=None -> setup/error screen showing "object Promise" (from
+synchronous get_url() Promise). 
+
+Fixes in 1.7:
+- load_config uses encoding='utf-8-sig' (BOM-tolerant).
+- save_config uses utf-8 (no BOM).
+- health_ok uses bundled rootCA.cer for TLS verification (not disabled).
+- ERROR_HTML resolves get_url() via .then().
+- Diagnostic log at %APPDATA%\MIZANIFY\client_diagnostic.log (no secrets).
+
+Verification (packaged EXEs):
+- Host 1.7: window handle nonzero, title MIZANIFY, HTTPS health 200 on 8443.
+- Client 1.7: window handle 2037140, title "MIZANIFY" (login screen, not
+  error/setup), diagnostic shows cfg loaded and url set.
+- Config written with BOM still parses correctly.
+- All 4 demo logins -> 200 at configured host.
+- Protected DB hashes unchanged:
+  mizanify.db    28B526C0AECA10181EA5390B67D063F43DD890AA041BAF3C403477355E52FD30
+  manual_test.db 5CA2844EE8740705438DDEC6C794A6A10394C64AF91909483D384BAAA259DC3A
+Release: D:\MIZANIFY\releases\MIZANIFY_Desktop_LAN_1.7
+================================================================================

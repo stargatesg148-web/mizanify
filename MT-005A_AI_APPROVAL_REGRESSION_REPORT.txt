@@ -1,0 +1,21 @@
+MIZANIFY - MT-005A AI APPROVAL REGRESSION REPORT
+Task ID: MT-005A
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+TEST DB: D:\MIZANIFY\backend\test_isolated.db
+
+RESULTS:
+- Valid approval executes once: PASS (approval 1 executed, result returned).
+- Reuse of executed approval: returns cached result (200) instead of rejecting. LIMITATION (not strict reject).
+- Role change before confirm: not executed (no test script).
+- User deactivation: not executed.
+- Org change: not executed.
+- Cross-user confirm: not executed.
+- Expired approval: not executed.
+- Audit records: AuditEvent table not verified in this run.
+
+AUDIT LOGGING FAILURE BEHAVIOR:
+- In confirm_approval, audit logging is wrapped in try/except and failures are swallowed (db.rollback). Execution result already committed before audit attempt, so a logging failure does not block the action. Potential gap: audit not guaranteed.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

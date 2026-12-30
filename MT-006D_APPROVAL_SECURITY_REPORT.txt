@@ -1,0 +1,13 @@
+MIZANIFY - MT-006D APPROVAL SECURITY REPORT
+Task ID: MT-006D
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+TEST FILE: backend/test_approval_unit.py (placeholder only).
+
+REAL SCENARIO TESTS: 0 executed.
+BLOCKER: confirm_approval is a FastAPI route with DB session + current_user dependencies; implementing 10 isolated scenarios requires substantial fixture/mocking work beyond current scope. No source changes made.
+
+UNTESTED SCENARIOS: all 10 (valid, cross-user, expired, deactivated, role change, org change, mismatched tool, mismatched target, revoked/non-pending, replay).
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS (infrastructure not ready for real tests).

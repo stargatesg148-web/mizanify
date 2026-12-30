@@ -1,0 +1,16 @@
+MIZANIFY - MT-009A TENANT ISOLATION REPORT
+Task ID: MT-009A
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+VERIFIED (from prior tasks):
+- Cross-tenant services: Org2 CW cannot read Org1 services (MT-003E: 404 for direct IDs, list only own org).
+- AI list_services tenant-scoped (MT-005: verified via registry).
+- Platform admin cannot auto-access private case content (MT-002: filter(False)).
+
+NOT VERIFIED in this task:
+- Cases cross-tenant (case worker assigned-only): code-level only, no fresh test.
+- Supervisor org scope: code-level only.
+- Case worker unassigned denial: code-level only.
+
+FINAL CLASSIFICATION: PASS WITH LIMITATIONS

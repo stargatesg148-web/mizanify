@@ -1,0 +1,18 @@
+MIZANIFY - MT-003C SECURITY REPORT
+Task ID: MT-003C
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+INVESTIGATION RESULT:
+- Endpoint: GET /api/v1/services
+- Account attempted: caseworker2@msa.gov.sa (Org2)
+- Direct DB password verify: True (hash matches Worker123!).
+- API login returned 401 Unauthorized (passlib/bcrypt version warning: "error reading bcrypt version").
+- Could not obtain bearer token to reproduce cross-tenant request via API.
+- Therefore cross-tenant service exposure NOT confirmed in this task.
+- The earlier 200 OK in permissions test was likely a successful login under a different code path; inconclusive.
+
+SQLITE LOCK:
+- Backend became unresponsive during permissions test; root cause likely SQLite lock contention + passlib/bcrypt warning noise. Not confirmed as cross-tenant.
+
+CLASSIFICATION: No confirmed vulnerability reproduced. PASS WITH LIMITATIONS (environment/auth issue prevents verification).

@@ -1,0 +1,11 @@
+MIZANIFY - MT-003E TEST EVIDENCE
+Task ID: MT-003E
+Execution Date: 2026-12-08
+
+Commands:
+- Created fresh Org2 CW account (cw2fresh@msa.gov.sa) in test_isolated.db.
+- Login: 200 OK.
+- GET /services: 200, 1 item (org_id=2).
+- GET /services/1,2: 404. GET /services/3: 200.
+
+FINAL CLASSIFICATION: PASS

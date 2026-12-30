@@ -1,0 +1,65 @@
+MIZANIFY - MULTI-TENANT ARCHITECTURE AUDIT REPORT
+Task ID: MT-001
+Execution Date: 2026-12-08
+Target: HAMADA-DELL
+
+1. EXISTING ARCHITECTURE FINDINGS
+- Organization model exists (organizations table): id, name, code, is_active.
+- User has organization_id FK (nullable for platform_admin).
+- Organization-owned models with org_id: Service, Household, AssistanceRequest, NeedsAssessment, Conversation (org_id nullable), AgentApproval (org_id nullable), AuditEvent (no org_id - user-linked).
+- Models WITHOUT org_id (tenant-scoped via parent): BeneficiaryProfile (via User), FamilyMember (via User/household), ServiceRequirement (via Service), CaseNote/RequestDocument/AdditionalInfoRequest/RequestStatusHistory/CaseAssignmentHistory/AssessmentHistory/NeedRecord (via request/assessment).
+- Roles: PLATFORM_ADMIN, ORG_ADMIN, SUPERVISOR, CASE_WORKER, BENEFICIARY.
+
+2. TENANT ISOLATION MATRIX (summary)
+- Users: org-scoped via organization_id; platform_admin sees all.
+- Services: org-scoped (list_services filters by org for non-platform).
+- Requests: org-scoped in request_service (AssistanceRequest.organization_id == user.organization_id).
+- Assessments: org-scoped in assessment_service.
+- Notifications: user-scoped (user_id == current_user.id) - effectively tenant-scoped.
+- Conversations/AgentApproval: user-scoped (user_id) - tenant-scoped via user.
+- AuditEvent: user-linked; no org column (gap: platform-level audit not org-scoped).
+
+3. GAPS IDENTIFIED
+- AuditEvent has no organization_id column -> cannot filter audit by tenant.
+- Conversation/AgentApproval org_id nullable and not enforced in routes (user-scoped is adequate but org context not validated).
+- Household.organization_id nullable -> orphan risk.
+- No composite tenant-aware unique constraints (e.g., request_number globally unique, not per-org).
+- File/document access: RequestDocument has no org column; scoped via request - OK if request access enforced.
+- Notification creation uses request.organization_id in some paths; verify all.
+- Platform admin can see all orgs (by design) but must not auto-access private case content - routes generally allow; needs stricter enforcement (e.g., platform_admin should not read beneficiary case notes without audit).
+
+4. RBAC
+- Backend enforcement via require_roles + org filters in services. Good.
+- Case worker access to assigned cases: request_service checks assigned_worker_id or org membership. Acceptable but could be tightened to assigned-only for case workers.
+- Beneficiary sees only own requests (request_service filters beneficiary_id == user.id). Good.
+
+5. AI AGENT ISOLATION
+- Conversations scoped by user_id; messages scoped by conversation ownership check.
+- AI tools (agent) require approval; tool_registry handlers receive current_user + db. Must verify each handler enforces org scoping. Not fully audited in this pass.
+
+6. DATABASE INTEGRITY
+- FKs present for org relationships.
+- No RLS; defense-in-depth via app-level filtering.
+- Alembic baseline migration exists.
+
+7. FRONTEND
+- Org context displayed via auth; navigation role-based.
+- Frontend cannot replace backend auth (backend is source of truth).
+
+8. SECURITY TESTS
+- Existing test_permissions.py covers 9 accounts / 2 orgs (from EVIDENCE_REPORT).
+- No fresh run in this task (SQLite lock). Results from prior evidence: PASS.
+
+9. REMAINING RISKS
+- AuditEvent lacks org_id (tenant audit gap).
+- No automated cross-tenant tests run in this task.
+- Platform admin private-case access not fully restricted.
+- Case worker unassigned-case access could be tightened.
+- No PostgreSQL RLS (evaluated, not introduced).
+
+10. FILES CHANGED
+- None in this audit pass (audit-only, per policy: implement only necessary changes after audit; major changes require approval).
+
+11. FINAL CLASSIFICATION
+PASS WITH LIMITATIONS
+Existing architecture has solid org-scoping in services. Gaps documented; no destructive changes made.
