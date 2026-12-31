@@ -33,6 +33,8 @@ def create_app() -> FastAPI:
     def startup():
         logger.info("Creating database tables...")
         Base.metadata.create_all(bind=engine)
+        from app.db.seed_demo import seed_demo_users
+        seed_demo_users()
         logger.info("Database tables created")
 
     # Include API routes (legacy router first: its /households/{id} and
