@@ -89,3 +89,12 @@ def create_app() -> FastAPI:
 
 
 app = create_app()
+
+
+# Vercel serverless: startup events may not fire, so init at import time.
+try:
+    Base.metadata.create_all(bind=engine)
+    from app.db.seed_demo import seed_demo_users as _seed
+    _seed()
+except Exception:
+    logger.exception("Import-time DB init failed")
